@@ -261,6 +261,7 @@ fn record(
             eprintln!("  {n:>3}. {}", text::instruction_markdown(step));
         }
         RecorderEvent::Warning(w) => eprintln!("warning: {w}"),
+        RecorderEvent::Trace(t) => eprintln!("trace: {t}"),
     })?;
 
     eprintln!("\nSaved {} steps.", session.steps.len());

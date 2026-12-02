@@ -47,6 +47,8 @@ pub enum RecorderEvent<'a> {
     },
     Step(&'a Step),
     Warning(String),
+    /// Per-click timing, only when `SOP_TRACE_TIMING` is set.
+    Trace(String),
 }
 
 #[cfg(windows)]
