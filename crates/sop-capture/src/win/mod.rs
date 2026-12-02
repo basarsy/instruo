@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use image::RgbaImage;
 use sop_core::{
-    Action, ControlKind, ElementInfo, Point, Screenshot, Session, Step, WindowInfo,
+    Action, ControlKind, ElementInfo, Point, SESSION_FILE, Screenshot, Session, Step, WindowInfo,
     normalize::{NormalizeOptions, normalize},
 };
 use windows::Win32::{
@@ -42,6 +42,9 @@ const FIELD_POLL: Duration = Duration::from_millis(50);
 const LATE_READ: Duration = Duration::from_millis(150);
 /// Stored typed text is capped; comparisons use the full value.
 const MAX_STORED_TEXT: usize = 500;
+/// While per-click saves keep failing, repeat the warning every this many
+/// clicks.
+const SAVE_WARNING_EVERY: u32 = 10;
 
 /// Must run before any window/monitor API call, otherwise hook coordinates
 /// (physical) and screenshots/UIA rects (scaled) disagree on HiDPI screens.
@@ -157,6 +160,8 @@ struct Recorder<'a, F> {
     started: Instant,
     shot_seq: u32,
     pending: Option<PendingField>,
+    /// Consecutive clicks whose session save failed (0 = saved).
+    unsaved_clicks: u32,
 }
 
 pub fn record(
@@ -190,6 +195,7 @@ pub fn record(
         started: Instant::now(),
         shot_seq: 0,
         pending: None,
+        unsaved_clicks: 0,
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
@@ -235,7 +241,7 @@ pub fn record(
                 {
                     continue;
                 }
-                rec.on_click(button, pt, at, root)?;
+                rec.on_click(button, pt, at, root);
                 presses += 1;
             }
         }
@@ -269,7 +275,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         pt: Point,
         at: Instant,
         root: Option<HWND>,
-    ) -> Result<()> {
+    ) {
         let at_ms = at.saturating_duration_since(self.started).as_millis() as u64;
         // The hook does not block the click, so the target app handles it in
         // parallel with us. Grab UIA + pixels immediately; most controls act
@@ -334,9 +340,29 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             screenshot: shot,
         });
         // Persist after every click so a crash or kill loses at most one step.
-        self.session
-            .save(&self.opts.session_dir)
-            .context("saving session")
+        // A failed save (disk full, antivirus lock) must not end the
+        // recording: the steps are still in memory, and `finish` retries and
+        // falls back to another folder rather than lose them.
+        match self.session.save(&self.opts.session_dir) {
+            Ok(()) if self.unsaved_clicks > 0 => {
+                self.unsaved_clicks = 0;
+                (self.on_event)(RecorderEvent::Warning(
+                    "saving the session works again".into(),
+                ));
+            }
+            Ok(()) => {}
+            Err(e) => {
+                self.unsaved_clicks += 1;
+                // Repeat now and then so the warning does not scroll away.
+                if self.unsaved_clicks % SAVE_WARNING_EVERY == 1 {
+                    (self.on_event)(RecorderEvent::Warning(format!(
+                        "could not save {} ({e}); {} click(s) only in memory, still recording",
+                        self.opts.session_dir.join(SESSION_FILE).display(),
+                        self.unsaved_clicks,
+                    )));
+                }
+            }
+        }
     }
 
     fn screenshot(&mut self, pt: Point) -> Option<Screenshot> {
@@ -422,9 +448,44 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             }
         }
         self.session.ended_at = Some(sop_core::Timestamp::now());
-        self.session
-            .save(&self.opts.session_dir)
-            .context("saving session")?;
+        self.save_final()?;
         Ok(self.session)
+    }
+
+    /// Saves the finished session. Transient failures (an antivirus lock)
+    /// get a few retries; if the folder stays unwritable the steps are
+    /// saved to a rescue folder, so the recording is never lost silently.
+    fn save_final(&mut self) -> Result<()> {
+        let dir = &self.opts.session_dir;
+        let mut last = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(500));
+            }
+            match self.session.save(dir) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Some(e),
+            }
+        }
+        let err = last.map_or_else(|| "unknown error".to_string(), |e| e.to_string());
+        let target = dir.join(SESSION_FILE);
+        let rescue = std::env::temp_dir()
+            .join("sop-recorder-rescue")
+            .join(sop_core::local_stamp_now());
+        match fs::create_dir_all(&rescue).and_then(|()| self.session.save(&rescue)) {
+            Ok(()) => bail!(
+                "could not save {} ({err}). The steps were saved to {} instead; \
+                 copy that file to {} to export this recording.",
+                target.display(),
+                rescue.join(SESSION_FILE).display(),
+                target.display(),
+            ),
+            Err(e2) => bail!(
+                "could not save {} ({err}), nor a rescue copy in {} ({e2}); \
+                 the steps of this recording are lost",
+                target.display(),
+                rescue.display(),
+            ),
+        }
     }
 }
