@@ -57,7 +57,15 @@ Pump 500
 $proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
     -ArgumentList @('record', '--title', '"Submit a change request"', '--out', "`"$session`"", '--duration', '60')
 $null = $proc.Handle   # keep a handle so ExitCode is available after exit
-Pump 2500
+# Clicks are only hooked once the recorder says it is ready.
+$ready = $false
+$until = (Get-Date).AddSeconds(30)
+while (-not $ready -and -not $proc.HasExited -and (Get-Date) -lt $until) {
+    Pump 100
+    $ready = (Test-Path $log) -and ((Get-Content $log -Raw -ErrorAction SilentlyContinue) -match 'Perform the task now')
+}
+if (-not $ready) { throw "recorder did not become ready; log:`n$(Get-Content $log -Raw -ErrorAction SilentlyContinue)" }
+Pump 1500   # let the test window settle before driving it
 
 $p = Center $tb;   [Mouse]::Click($p.X, $p.Y, $false); Pump 600
 [System.Windows.Forms.SendKeys]::SendWait('PN-1234'); Pump 400

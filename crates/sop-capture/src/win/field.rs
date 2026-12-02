@@ -4,22 +4,32 @@
 /// Value history of the field the user last clicked.
 #[derive(Debug)]
 pub struct FieldValue {
-    /// Value before the user could type. `None` = unknown: the first read
-    /// came too late (keys were pressed between the click and the read).
+    /// Value before the user could type. `None` = unknown: the click was
+    /// handled so late that the user may already have typed (see
+    /// [`FieldValue::new`]).
     baseline: Option<String>,
     last_seen: String,
 }
 
 impl FieldValue {
     /// `first_read` is the value read while handling the click.
-    /// `typed_before_read` is whether any key went down between the click
-    /// and that read. Handling can lag the real click (cold UIA, slow
-    /// machine), and without this check text typed in that gap would
-    /// count as the field's original value and never be reported.
-    pub fn new(first_read: String, typed_before_read: bool) -> Self {
+    /// `read_was_late` means the click was handled long enough after it
+    /// happened (cold UIA, slow machine) that typed text may already be in
+    /// `first_read`; it must then not be trusted as the original value.
+    pub fn new(first_read: String, read_was_late: bool) -> Self {
         Self {
-            baseline: (!typed_before_read).then(|| first_read.clone()),
+            baseline: (!read_was_late).then(|| first_read.clone()),
             last_seen: first_read,
+        }
+    }
+
+    /// For a repeat click on the field already being tracked: `baseline` is
+    /// its value from idle polling just before this click, which stays
+    /// trustworthy however late the click itself is handled.
+    pub fn with_baseline(baseline: String, current: String) -> Self {
+        Self {
+            baseline: Some(baseline),
+            last_seen: current,
         }
     }
 
@@ -27,11 +37,17 @@ impl FieldValue {
         self.last_seen = value;
     }
 
+    /// Latest observed value.
+    pub fn last_seen(&self) -> &str {
+        &self.last_seen
+    }
+
     /// The final value if the user changed it (empty = cleared).
     ///
-    /// With an unknown baseline, any non-empty value counts as typed. A
-    /// prefilled field that only got e.g. Tab during the gap is reported
-    /// too; that is preferable to dropping real input.
+    /// With an unknown baseline, any non-empty value counts as typed. That
+    /// misreports a prefilled field that was clicked but not edited, and
+    /// misses a field cleared during the gap; both only happen when click
+    /// handling lagged, and dropping real input would be worse.
     pub fn change(&self) -> Option<&str> {
         let changed = match &self.baseline {
             Some(b) => self.last_seen != *b,
@@ -74,22 +90,32 @@ mod tests {
     }
 
     #[test]
-    fn text_typed_before_a_late_first_read_is_reported() {
+    fn text_typed_before_a_late_read_is_reported() {
         // The click was handled after the user had already typed.
         let f = FieldValue::new("PN-1234".into(), true);
         assert_eq!(f.change(), Some("PN-1234"));
     }
 
     #[test]
-    fn late_first_read_of_an_empty_field_reports_nothing() {
+    fn late_read_of_an_empty_field_reports_nothing() {
         let f = FieldValue::new(String::new(), true);
         assert_eq!(f.change(), None);
     }
 
     #[test]
-    fn late_first_read_then_more_typing_reports_the_final_value() {
+    fn late_read_then_more_typing_reports_the_final_value() {
         let mut f = FieldValue::new("PN".into(), true);
         f.observe("PN-1234".into());
         assert_eq!(f.change(), Some("PN-1234"));
+    }
+
+    #[test]
+    fn repeat_click_keeps_the_known_baseline() {
+        // Double-click on a prefilled field, second click handled late.
+        let f = FieldValue::with_baseline("abc".into(), "abc".into());
+        assert_eq!(f.change(), None);
+        let mut f = FieldValue::with_baseline("abc".into(), "abc".into());
+        f.observe("abcd".into());
+        assert_eq!(f.change(), Some("abcd"));
     }
 }
