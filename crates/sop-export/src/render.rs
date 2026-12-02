@@ -5,10 +5,16 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use image::{Rgba, RgbaImage, imageops};
-use imageproc::{drawing::draw_hollow_rect_mut, rect::Rect as IpRect};
-use sop_core::{Point, Rect, Step};
+use imageproc::{
+    drawing::{draw_filled_rect_mut, draw_hollow_rect_mut},
+    rect::Rect as IpRect,
+};
+use sop_core::{Point, Rect, Step, redact::StepMask};
 
 const HIGHLIGHT: Rgba<u8> = Rgba([230, 30, 40, 255]);
+const REDACTION: Rgba<u8> = Rgba([0, 0, 0, 255]);
+/// Padding around redacted areas, in screen pixels.
+const REDACT_PAD: i32 = 2;
 /// Padding around the highlight, in screen pixels.
 const PAD: i32 = 4;
 
@@ -29,10 +35,12 @@ impl Default for RenderOptions {
     }
 }
 
-/// Returns `None` if the step has no screenshot.
+/// Returns `None` if the step has no screenshot. `mask` is applied to the
+/// full screenshot first, so nothing it covers survives cropping or scaling.
 pub fn render_step(
     session_dir: &Path,
     step: &Step,
+    mask: &StepMask,
     opts: RenderOptions,
 ) -> Result<Option<RgbaImage>> {
     let Some(shot) = &step.screenshot else {
@@ -50,6 +58,7 @@ pub fn render_step(
         .into_rgba8();
 
     let screen = shot.screen_rect();
+    apply_mask(&mut img, screen, mask);
     let highlight = step.highlight().and_then(|h| {
         let padded = Rect {
             left: h.left - PAD,
@@ -105,6 +114,37 @@ pub fn render_step(
         );
     }
     Ok(Some(img))
+}
+
+/// Blacks out `mask` in a screenshot whose top-left pixel is at `screen`'s
+/// origin.
+fn apply_mask(img: &mut RgbaImage, screen: Rect, mask: &StepMask) {
+    if mask.blank {
+        for px in img.pixels_mut() {
+            *px = REDACTION;
+        }
+        return;
+    }
+    let origin = Point {
+        x: screen.left,
+        y: screen.top,
+    };
+    for r in &mask.rects {
+        let padded = Rect {
+            left: r.left - REDACT_PAD,
+            top: r.top - REDACT_PAD,
+            right: r.right + REDACT_PAD,
+            bottom: r.bottom + REDACT_PAD,
+        };
+        if let Some(r) = padded.intersect(&screen) {
+            let r = r.relative_to(origin);
+            draw_filled_rect_mut(
+                img,
+                IpRect::at(r.left, r.top).of_size(r.width() as u32, r.height() as u32),
+                REDACTION,
+            );
+        }
+    }
 }
 
 /// Window bounds clipped to the screenshot, unless that would cut off the
@@ -195,5 +235,63 @@ mod tests {
     #[test]
     fn crop_disabled() {
         assert_eq!(crop_rect(SCREEN, Some(WIN), None, false), SCREEN);
+    }
+
+    const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
+
+    #[test]
+    fn mask_rects_are_blacked_out_in_screen_coordinates() {
+        // Screenshot of a secondary monitor whose origin is not (0, 0).
+        let screen = Rect {
+            left: 1920,
+            top: 100,
+            right: 1940,
+            bottom: 120,
+        };
+        let mut img = RgbaImage::from_pixel(20, 20, WHITE);
+        let mask = StepMask {
+            blank: false,
+            rects: vec![Rect {
+                left: 1925,
+                top: 105,
+                right: 1930,
+                bottom: 110,
+            }],
+        };
+        apply_mask(&mut img, screen, &mask);
+        // Inside, including the padding.
+        assert_eq!(*img.get_pixel(5, 5), REDACTION);
+        assert_eq!(*img.get_pixel(3, 3), REDACTION);
+        assert_eq!(*img.get_pixel(11, 11), REDACTION);
+        // Outside.
+        assert_eq!(*img.get_pixel(0, 0), WHITE);
+        assert_eq!(*img.get_pixel(15, 15), WHITE);
+    }
+
+    #[test]
+    fn mask_rects_outside_the_screenshot_are_ignored() {
+        let mut img = RgbaImage::from_pixel(10, 10, WHITE);
+        let mask = StepMask {
+            blank: false,
+            rects: vec![Rect {
+                left: 500,
+                top: 500,
+                right: 600,
+                bottom: 600,
+            }],
+        };
+        apply_mask(&mut img, SCREEN, &mask);
+        assert!(img.pixels().all(|p| *p == WHITE));
+    }
+
+    #[test]
+    fn blank_mask_covers_everything() {
+        let mut img = RgbaImage::from_pixel(10, 10, WHITE);
+        let mask = StepMask {
+            blank: true,
+            rects: vec![],
+        };
+        apply_mask(&mut img, SCREEN, &mask);
+        assert!(img.pixels().all(|p| *p == REDACTION));
     }
 }

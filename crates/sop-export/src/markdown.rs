@@ -4,7 +4,7 @@ use std::{fmt::Write as _, fs, path::Path};
 
 use anyhow::{Context, Result};
 use sop_core::{
-    Session,
+    redact::Redacted,
     text::{self, escape_md},
 };
 
@@ -12,10 +12,11 @@ use crate::{ExportOptions, render::render_step};
 
 pub fn write_markdown(
     session_dir: &Path,
-    session: &Session,
+    redacted: &Redacted,
     meta: &ExportOptions,
     out_dir: &Path,
 ) -> Result<()> {
+    let session = &redacted.session;
     let images = out_dir.join("images");
     fs::create_dir_all(&images).with_context(|| format!("creating {}", images.display()))?;
 
@@ -51,7 +52,8 @@ pub fn write_markdown(
             )?;
         }
         writeln!(md, "{n}. {}\n", text::instruction_markdown(step))?;
-        if let Some(img) = render_step(session_dir, step, meta.render)? {
+        let mask = redacted.mask(i).context("redaction mask missing")?;
+        if let Some(img) = render_step(session_dir, step, mask, meta.render)? {
             let name = format!("step-{n:03}.png");
             img.save(images.join(&name))
                 .with_context(|| format!("writing {name}"))?;

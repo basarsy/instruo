@@ -6,7 +6,7 @@ use std::{fs::File, path::Path};
 
 use anyhow::{Context, Result};
 use docx_rs::{Docx, Paragraph, Pic, Run, Style, StyleType, Table, TableCell, TableRow};
-use sop_core::{Session, text};
+use sop_core::{Session, redact::Redacted, text};
 
 use crate::{
     ExportOptions,
@@ -24,10 +24,11 @@ const GREY: &str = "7F7F7F";
 
 pub fn write_docx(
     session_dir: &Path,
-    session: &Session,
+    redacted: &Redacted,
     meta: &ExportOptions,
     out: &Path,
 ) -> Result<()> {
+    let session = &redacted.session;
     let mut doc = with_styles(Docx::new());
 
     doc = doc.add_paragraph(para("Title").add_run(Run::new().add_text(&session.title)));
@@ -60,7 +61,8 @@ pub fn write_docx(
         }
         doc = doc.add_paragraph(p);
 
-        if let Some(img) = render_step(session_dir, step, meta.render)? {
+        let mask = redacted.mask(i).context("redaction mask missing")?;
+        if let Some(img) = render_step(session_dir, step, mask, meta.render)? {
             let (w, h) = fit(img.width(), img.height());
             let pic = Pic::new(&encode_png(&img)?).size(w, h);
             doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_image(pic)));
