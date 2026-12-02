@@ -1,0 +1,667 @@
+//! Export-time redaction of sensitive text.
+//!
+//! Redaction never modifies the recorded session on disk: [`redact`]
+//! returns a redacted copy of the session plus, per step, the screen areas
+//! that exporters must black out in that step's screenshot.
+//!
+//! Covered here (platform-independent):
+//! - all text that reaches a document: typed values, element labels,
+//!   window titles and the procedure title;
+//! - the field a redacted value was typed into, in every screenshot of
+//!   that app;
+//! - whole screenshots of excluded windows, and all of their text.
+//!
+//! Other text that is only visible in the pixels needs OCR, which is
+//! platform-specific and adds rectangles through [`Redacted::add_rects`].
+//!
+//! When unsure, this module over-masks: a stray black box is cosmetic, a
+//! missing one is a leak.
+
+use std::{collections::HashMap, iter::once, ops::Range};
+
+use regex::Regex;
+
+use crate::model::{Action, Rect, Session, WindowInfo};
+
+/// What a redacted piece of text is replaced with.
+pub const REDACTED: &str = "[REDACTED]";
+
+/// A rule that finds sensitive substrings.
+#[derive(Debug, Clone)]
+struct Pattern {
+    re: Regex,
+    validate: Option<Validator>,
+}
+
+/// Extra check that rejects false positives (e.g. a checksum).
+#[derive(Debug, Clone)]
+struct Validator {
+    check: fn(&str) -> bool,
+    /// The pattern anchored to the whole input, for retrying shorter
+    /// candidates.
+    full: Regex,
+}
+
+impl Pattern {
+    fn plain(re: &str) -> Result<Self, regex::Error> {
+        Ok(Self {
+            re: Regex::new(re)?,
+            validate: None,
+        })
+    }
+
+    fn validated(re: &str, check: fn(&str) -> bool) -> Result<Self, regex::Error> {
+        Ok(Self {
+            re: Regex::new(re)?,
+            validate: Some(Validator {
+                check,
+                full: Regex::new(&format!("^(?:{re})$"))?,
+            }),
+        })
+    }
+
+    fn matches(&self, text: &str) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        for m in self.re.find_iter(text).filter(|m| !m.is_empty()) {
+            match &self.validate {
+                None => out.push(m.range()),
+                Some(v) if (v.check)(m.as_str()) => out.push(m.range()),
+                Some(v) => out.extend(
+                    valid_parts(m.as_str(), v.check, &v.full)
+                        .into_iter()
+                        .map(|r| r.start + m.start()..r.end + m.start()),
+                ),
+            }
+        }
+        out
+    }
+}
+
+/// The longest leftmost sub-ranges of a rejected match that start and end
+/// at group separators and pass `check`. A greedy match can swallow
+/// trailing text (`"DE89 … 00 EUR"`, `"4111 … 1111 12/25"`) that makes
+/// the checksum fail although a valid value is inside.
+fn valid_parts(s: &str, check: fn(&str) -> bool, full: &Regex) -> Vec<Range<usize>> {
+    let is_sep = |c: char| c == ' ' || c == '-';
+    let seps = || s.char_indices().filter(|&(_, c)| is_sep(c));
+    let starts: Vec<usize> = once(0)
+        .chain(seps().map(|(i, c)| i + c.len_utf8()))
+        .collect();
+    let ends: Vec<usize> = seps().map(|(i, _)| i).chain(once(s.len())).collect();
+    let mut out = Vec::new();
+    let mut from = 0;
+    for &st in &starts {
+        if st < from {
+            continue;
+        }
+        if let Some(&en) = ends.iter().rev().find(|&&en| {
+            en > st && en - st < s.len() && full.is_match(&s[st..en]) && check(&s[st..en])
+        }) {
+            out.push(st..en);
+            from = en;
+        }
+    }
+    out
+}
+
+/// Finds and replaces sensitive text.
+#[derive(Debug, Clone, Default)]
+pub struct Redactor {
+    patterns: Vec<Pattern>,
+}
+
+impl Redactor {
+    /// Built-in patterns (email addresses, payment card numbers, IBANs) plus
+    /// the user's own regular expressions.
+    pub fn new(custom: &[String]) -> Result<Self, regex::Error> {
+        let mut patterns = vec![
+            Pattern::plain(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")?,
+            // 13-19 digits, optionally grouped with spaces or dashes.
+            Pattern::validated(r"\b\d(?:[ -]?\d){12,18}\b", luhn_ok)?,
+            Pattern::validated(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b", iban_ok)?,
+        ];
+        for c in custom {
+            patterns.push(Pattern::plain(c)?);
+        }
+        Ok(Self { patterns })
+    }
+
+    /// A redactor that finds nothing, for `--no-redact`.
+    pub fn disabled() -> Self {
+        Self::default()
+    }
+
+    /// Byte ranges of all sensitive substrings, sorted and merged.
+    pub fn find(&self, text: &str) -> Vec<Range<usize>> {
+        let mut hits: Vec<Range<usize>> =
+            self.patterns.iter().flat_map(|p| p.matches(text)).collect();
+        hits.sort_by_key(|r| r.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(hits.len());
+        for r in hits {
+            match merged.last_mut() {
+                Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                _ => merged.push(r),
+            }
+        }
+        merged
+    }
+
+    /// `text` with every sensitive substring replaced by [`REDACTED`].
+    pub fn redact_text(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut pos = 0;
+        for r in self.find(text) {
+            out.push_str(&text[pos..r.start]);
+            out.push_str(REDACTED);
+            pos = r.end;
+        }
+        out.push_str(&text[pos..]);
+        out
+    }
+}
+
+/// Windows whose screenshots are blacked out entirely.
+#[derive(Debug, Clone, Default)]
+pub struct Exclusions {
+    /// Case-insensitive substrings of the window title.
+    pub titles: Vec<String>,
+    /// Case-insensitive process names, e.g. `keepass.exe`.
+    pub processes: Vec<String>,
+}
+
+impl Exclusions {
+    pub fn matches(&self, w: &WindowInfo) -> bool {
+        let title = w.title.to_lowercase();
+        self.titles
+            .iter()
+            .any(|t| !t.is_empty() && title.contains(&t.to_lowercase()))
+            || self
+                .processes
+                .iter()
+                .any(|p| !p.is_empty() && w.process.eq_ignore_ascii_case(p))
+    }
+}
+
+/// Screen areas to black out in one step's screenshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepMask {
+    /// Black out the whole screenshot.
+    pub blank: bool,
+    /// Rectangles in screen coordinates.
+    pub rects: Vec<Rect>,
+}
+
+impl StepMask {
+    fn merge(&mut self, other: &StepMask) {
+        self.blank |= other.blank;
+        for r in &other.rects {
+            if !self.rects.contains(r) {
+                self.rects.push(*r);
+            }
+        }
+    }
+}
+
+/// A session prepared for export: redacted text plus one mask per step.
+/// Only [`redact`] creates one and the session cannot be changed
+/// afterwards, so exporters cannot skip redaction.
+#[derive(Debug, Clone)]
+pub struct Redacted {
+    session: Session,
+    masks: Vec<StepMask>,
+}
+
+impl Redacted {
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Mask for step `i`. Exporters must refuse to render a step without
+    /// one.
+    pub fn mask(&self, i: usize) -> Option<&StepMask> {
+        self.masks.get(i)
+    }
+
+    /// Adds areas to black out in screenshot `file` (e.g. found by OCR), in
+    /// every step that shows it.
+    pub fn add_rects(&mut self, file: &str, rects: &[Rect]) {
+        let extra = StepMask {
+            blank: false,
+            rects: rects.to_vec(),
+        };
+        for (step, mask) in self.session.steps.iter().zip(&mut self.masks) {
+            if step.screenshot.as_ref().is_some_and(|s| s.file == file) {
+                mask.merge(&extra);
+            }
+        }
+    }
+}
+
+/// Applies `redactor` and `exclusions` to a copy of `session`.
+pub fn redact(session: &Session, redactor: &Redactor, exclusions: &Exclusions) -> Redacted {
+    let excluded: Vec<bool> = session
+        .steps
+        .iter()
+        .map(|s| exclusions.matches(&s.window))
+        .collect();
+    let mut masks: Vec<StepMask> = excluded
+        .iter()
+        .map(|&blank| StepMask {
+            blank,
+            rects: Vec::new(),
+        })
+        .collect();
+
+    // A field that received a sensitive value shows it in later screenshots
+    // (and the value was typed in earlier ones too). Mask it in every step
+    // of the same app, not just the same title: titles often change on edit
+    // ("Contact *"). If the window moved, follow it.
+    let sensitive_fields: Vec<(&WindowInfo, Rect)> = session
+        .steps
+        .iter()
+        .filter_map(|s| match &s.action {
+            Action::EnterText { text } if !redactor.find(text).is_empty() => s
+                .element
+                .as_ref()
+                .and_then(|e| e.bounds)
+                .map(|b| (&s.window, b)),
+            _ => None,
+        })
+        .collect();
+    for (step, mask) in session.steps.iter().zip(&mut masks) {
+        for (window, bounds) in &sensitive_fields {
+            if step.window.process == window.process {
+                mask.merge(&StepMask {
+                    blank: false,
+                    rects: vec![follow_window(*bounds, window, &step.window)],
+                });
+            }
+        }
+    }
+
+    // Steps can share a screenshot (text entry uses the next click's), so
+    // every step that shows a file gets everything masked in that file.
+    let mut by_file: HashMap<&str, StepMask> = HashMap::new();
+    for (step, mask) in session.steps.iter().zip(&masks) {
+        if let Some(shot) = &step.screenshot {
+            by_file.entry(&shot.file).or_default().merge(mask);
+        }
+    }
+    for (step, mask) in session.steps.iter().zip(&mut masks) {
+        if let Some(shot) = &step.screenshot {
+            *mask = by_file[shot.file.as_str()].clone();
+        }
+    }
+
+    let mut out = session.clone();
+    out.title = redactor.redact_text(&out.title);
+    for (step, &excluded) in out.steps.iter_mut().zip(&excluded) {
+        let redact_text = |s: &str| {
+            if excluded && !s.is_empty() {
+                REDACTED.to_string()
+            } else {
+                redactor.redact_text(s)
+            }
+        };
+        step.window.title = redact_text(&step.window.title);
+        if let Some(e) = &mut step.element {
+            e.name = redact_text(&e.name);
+        }
+        if let Action::EnterText { text } = &mut step.action {
+            *text = redact_text(text);
+        }
+    }
+    Redacted {
+        session: out,
+        masks,
+    }
+}
+
+/// `field` (seen in window `from`) translated to where it is in window
+/// `to`, when `to` is the same-sized window at another position.
+fn follow_window(field: Rect, from: &WindowInfo, to: &WindowInfo) -> Rect {
+    match (from.bounds, to.bounds) {
+        (Some(a), Some(b)) if a.width() == b.width() && a.height() == b.height() => {
+            let (dx, dy) = (b.left - a.left, b.top - a.top);
+            Rect {
+                left: field.left + dx,
+                top: field.top + dy,
+                right: field.right + dx,
+                bottom: field.bottom + dy,
+            }
+        }
+        _ => field,
+    }
+}
+
+/// Luhn checksum over the digits of `s` (separators ignored).
+fn luhn_ok(s: &str) -> bool {
+    let digits: Vec<u32> = s.chars().filter_map(|c| c.to_digit(10)).collect();
+    if !(13..=19).contains(&digits.len()) {
+        return false;
+    }
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &d)| {
+            if i % 2 == 1 {
+                let d2 = d * 2;
+                if d2 > 9 { d2 - 9 } else { d2 }
+            } else {
+                d
+            }
+        })
+        .sum();
+    sum.is_multiple_of(10)
+}
+
+/// ISO 13616 mod-97 check (spaces ignored).
+fn iban_ok(s: &str) -> bool {
+    let compact: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if !(15..=34).contains(&compact.len()) {
+        return false;
+    }
+    let rearranged = compact[4..].iter().chain(&compact[..4]);
+    let mut rem: u32 = 0;
+    for c in rearranged {
+        let v = match c.to_digit(36) {
+            Some(v) => v,
+            None => return false,
+        };
+        rem = if v < 10 {
+            (rem * 10 + v) % 97
+        } else {
+            (rem * 100 + v) % 97
+        };
+    }
+    rem == 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ElementInfo, MouseButton, Point, Screenshot, Step, Timestamp};
+
+    fn r() -> Redactor {
+        Redactor::new(&[]).unwrap()
+    }
+
+    #[test]
+    fn emails_are_redacted() {
+        assert_eq!(
+            r().redact_text("Inbox - jane.doe@example.co.uk - Mail"),
+            "Inbox - [REDACTED] - Mail"
+        );
+    }
+
+    #[test]
+    fn card_numbers_need_a_valid_checksum() {
+        assert_eq!(r().redact_text("4111 1111 1111 1111"), REDACTED);
+        assert_eq!(
+            r().redact_text("card 4111-1111-1111-1111."),
+            "card [REDACTED]."
+        );
+        // Same length, bad checksum: an order number, not a card.
+        assert_eq!(
+            r().redact_text("4111 1111 1111 1112"),
+            "4111 1111 1111 1112"
+        );
+        assert_eq!(r().redact_text("PN-1234"), "PN-1234");
+    }
+
+    #[test]
+    fn ibans_need_a_valid_checksum() {
+        assert_eq!(r().redact_text("DE89 3704 0044 0532 0130 00"), REDACTED);
+        assert_eq!(r().redact_text("GB82WEST12345698765432"), REDACTED);
+        assert_eq!(
+            r().redact_text("DE00 3704 0044 0532 0130 00"),
+            "DE00 3704 0044 0532 0130 00"
+        );
+    }
+
+    #[test]
+    fn custom_patterns_are_applied() {
+        let r = Redactor::new(&[r"EMP-\d{5}".into()]).unwrap();
+        assert_eq!(r.redact_text("for EMP-12345 only"), "for [REDACTED] only");
+    }
+
+    #[test]
+    fn invalid_custom_pattern_is_an_error() {
+        assert!(Redactor::new(&["(".into()]).is_err());
+    }
+
+    #[test]
+    fn overlapping_matches_merge() {
+        let r = Redactor::new(&[r"doe@".into()]).unwrap();
+        assert_eq!(r.redact_text("x jane.doe@example.com y"), "x [REDACTED] y");
+    }
+
+    #[test]
+    fn disabled_redactor_changes_nothing() {
+        let t = "jane@example.com 4111 1111 1111 1111";
+        assert_eq!(Redactor::disabled().redact_text(t), t);
+    }
+
+    #[test]
+    fn exclusions_match_title_substring_and_process() {
+        let ex = Exclusions {
+            titles: vec!["keepass".into()],
+            processes: vec!["Signal.exe".into()],
+        };
+        let w = |title: &str, process: &str| WindowInfo {
+            title: title.into(),
+            process: process.into(),
+            bounds: None,
+        };
+        assert!(ex.matches(&w("Database.kdbx - KeePass", "x.exe")));
+        assert!(ex.matches(&w("Chat", "signal.exe")));
+        assert!(!ex.matches(&w("Orders", "erp.exe")));
+    }
+
+    fn session() -> Session {
+        let window = WindowInfo {
+            title: "Contact - jane@example.com".into(),
+            process: "crm.exe".into(),
+            bounds: None,
+        };
+        let field = Rect {
+            left: 10,
+            top: 10,
+            right: 110,
+            bottom: 30,
+        };
+        let mut s = Session::new("Update jane@example.com", Timestamp::UNIX_EPOCH);
+        s.steps = vec![
+            Step {
+                at_ms: 0,
+                action: Action::Click {
+                    button: MouseButton::Left,
+                },
+                point: None,
+                element: Some(ElementInfo {
+                    name: "Email".into(),
+                    bounds: Some(field),
+                    ..Default::default()
+                }),
+                window: window.clone(),
+                screenshot: None,
+            },
+            Step {
+                at_ms: 1,
+                action: Action::EnterText {
+                    text: "new@example.com".into(),
+                },
+                point: None,
+                element: Some(ElementInfo {
+                    name: "Email".into(),
+                    bounds: Some(field),
+                    ..Default::default()
+                }),
+                window: window.clone(),
+                screenshot: None,
+            },
+            Step {
+                at_ms: 2,
+                action: Action::Click {
+                    button: MouseButton::Left,
+                },
+                point: None,
+                element: Some(ElementInfo {
+                    name: "OK".into(),
+                    ..Default::default()
+                }),
+                window: WindowInfo {
+                    title: "Other".into(),
+                    process: "explorer.exe".into(),
+                    bounds: None,
+                },
+                screenshot: None,
+            },
+        ];
+        s
+    }
+
+    fn shot(file: &str) -> Option<Screenshot> {
+        Some(Screenshot {
+            file: file.into(),
+            origin: Point::default(),
+            width: 1,
+            height: 1,
+        })
+    }
+
+    #[test]
+    fn checksum_patterns_retry_shorter_candidates() {
+        assert_eq!(
+            r().redact_text("DE89 3704 0044 0532 0130 00 EUR"),
+            "[REDACTED] EUR"
+        );
+        assert_eq!(
+            r().redact_text("4111 1111 1111 1111 12/25"),
+            "[REDACTED] 12/25"
+        );
+        assert_eq!(
+            r().redact_text("ref 12 4111 1111 1111 1111"),
+            "ref 12 [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn shared_screenshot_is_masked_for_every_step_showing_it() {
+        // Text entry and the next click share a screenshot; the click is in
+        // another app (or the title changed), so only the file links them.
+        let mut s = session();
+        s.steps[1].screenshot = shot("shots/0002.png");
+        s.steps[2].screenshot = shot("shots/0002.png");
+        let out = redact(&s, &r(), &Exclusions::default());
+        let field = s.steps[1].element.as_ref().unwrap().bounds.unwrap();
+        assert_eq!(out.masks[2].rects, vec![field]);
+    }
+
+    #[test]
+    fn mask_follows_a_moved_window() {
+        let at = |left, top| {
+            Some(Rect {
+                left,
+                top,
+                right: left + 400,
+                bottom: top + 300,
+            })
+        };
+        let mut s = session();
+        s.steps[0].window.bounds = at(50, 50);
+        s.steps[1].window.bounds = at(0, 0);
+        let out = redact(&s, &r(), &Exclusions::default());
+        assert_eq!(
+            out.masks[0].rects,
+            vec![Rect {
+                left: 60,
+                top: 60,
+                right: 160,
+                bottom: 80
+            }]
+        );
+    }
+
+    #[test]
+    fn excluded_window_text_is_redacted() {
+        let ex = Exclusions {
+            titles: vec![],
+            processes: vec!["explorer.exe".into()],
+        };
+        let out = redact(&session(), &r(), &ex);
+        let step = &out.session.steps[2];
+        assert_eq!(step.window.title, REDACTED);
+        assert_eq!(step.element.as_ref().unwrap().name, REDACTED);
+        // Steps in other windows keep their labels.
+        assert_eq!(out.session.steps[0].element.as_ref().unwrap().name, "Email");
+    }
+
+    #[test]
+    fn add_rects_applies_to_every_step_showing_the_file() {
+        let mut s = session();
+        s.steps[0].screenshot = shot("a.png");
+        s.steps[2].screenshot = shot("a.png");
+        let mut out = redact(&s, &Redactor::disabled(), &Exclusions::default());
+        let r = Rect {
+            left: 1,
+            top: 1,
+            right: 2,
+            bottom: 2,
+        };
+        out.add_rects("a.png", &[r]);
+        assert_eq!(out.masks[0].rects, vec![r]);
+        assert_eq!(out.masks[2].rects, vec![r]);
+        assert!(out.masks[1].rects.is_empty());
+    }
+
+    #[test]
+    fn redact_covers_all_exported_text() {
+        let out = redact(&session(), &r(), &Exclusions::default());
+        let s = &out.session;
+        assert_eq!(s.title, "Update [REDACTED]");
+        assert_eq!(s.steps[0].window.title, "Contact - [REDACTED]");
+        assert_eq!(
+            s.steps[1].action,
+            Action::EnterText {
+                text: REDACTED.into()
+            }
+        );
+        let json = serde_json::to_string(s).unwrap();
+        assert!(!json.contains("example.com"), "{json}");
+    }
+
+    #[test]
+    fn sensitive_field_is_masked_in_its_app_only() {
+        let mut s = session();
+        // Title changed after editing: still the same app, still masked.
+        s.steps[0].window.title = "Contact *".into();
+        let out = redact(&s, &r(), &Exclusions::default());
+        let field = s.steps[0].element.as_ref().unwrap().bounds.unwrap();
+        assert_eq!(out.masks[0].rects, vec![field]);
+        assert_eq!(out.masks[1].rects, vec![field]);
+        assert!(out.masks[2].rects.is_empty());
+        assert!(out.masks.iter().all(|m| !m.blank));
+    }
+
+    #[test]
+    fn excluded_window_is_blanked() {
+        let ex = Exclusions {
+            titles: vec!["other".into()],
+            processes: vec![],
+        };
+        let out = redact(&session(), &r(), &ex);
+        assert_eq!(
+            out.masks.iter().map(|m| m.blank).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+    }
+
+    #[test]
+    fn original_session_is_untouched() {
+        let s = session();
+        let _ = redact(&s, &r(), &Exclusions::default());
+        assert_eq!(s, session());
+    }
+}

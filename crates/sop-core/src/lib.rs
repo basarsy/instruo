@@ -3,6 +3,7 @@
 
 pub mod model;
 pub mod normalize;
+pub mod redact;
 pub mod text;
 
 pub use model::*;

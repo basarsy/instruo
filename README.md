@@ -43,6 +43,27 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
 | `sop export <session> [--docx FILE] [--md DIR] [--doc-number] [--revision] [--author] [--full-screen]` | Export (defaults to `<session>/procedure.docx`) |
 | `sop show <session>` | Print the recorded steps |
 
+### Redaction
+
+Exports are redacted by default. The recorded session is never changed, so
+you can export again with different settings.
+
+- Email addresses, payment card numbers (Luhn-checked) and IBANs
+  (checksum-checked) are replaced with `[REDACTED]` wherever they appear in
+  the document: typed values, control labels, window titles and the title.
+- A field that one of these values was typed into is blacked out in every
+  screenshot of that app, following the window if it moved.
+- `--redact-pattern REGEX` adds your own patterns, for example
+  `--redact-pattern 'EMP-\d{5}'`. Repeatable.
+- `--exclude-window TEXT` (title contains TEXT, case-insensitive) and
+  `--exclude-process EXE` black out whole screenshots of matching windows
+  and replace their window title, control labels and typed values. Both are
+  repeatable.
+- `--no-redact` turns off the patterns. Exclusions still apply.
+
+Other text that is only visible in a screenshot (for example a customer
+name in a table) is not detected yet. On-device OCR is next on the roadmap.
+
 ## Architecture
 
 ```
@@ -130,14 +151,16 @@ powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.e
   recorded.
 - Apps without UI Automation support (Citrix/RDP sessions, some legacy or
   custom-drawn UIs) produce location-only steps. An OCR fallback is planned.
-- Screenshots are not redacted yet; review them before sharing a document.
+- Screenshot redaction covers only fields that received a sensitive value
+  and excluded windows. Other on-screen text is not detected until OCR
+  lands; review images before sharing a document.
 - Live progress output shows raw clicks. Double-clicks are merged when the
   session is saved.
 
 ## Roadmap
 
-1. Redaction: on-device Windows OCR plus configurable patterns, and
-   excluded windows.
+1. Redaction: on-device Windows OCR, so the patterns also find text that
+   is only visible in screenshots. (Patterns and excluded windows are done.)
 2. Desktop editor (Tauri): reorder, edit and re-crop steps, then export.
 3. Optional AI pass to polish wording and draft Purpose/Scope (local model
    or a configured endpoint).

@@ -12,7 +12,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use sop_capture::{RecordOptions, RecorderEvent, STOP_HOTKEY_LABEL};
-use sop_core::{Session, text};
+use sop_core::{
+    Session,
+    redact::{self, Exclusions, Redacted, Redactor},
+    text,
+};
 use sop_export::{ExportOptions, RenderOptions};
 
 #[derive(Parser)]
@@ -62,9 +66,47 @@ enum Command {
         /// Keep whole-monitor screenshots instead of cropping to the window.
         #[arg(long)]
         full_screen: bool,
+        #[command(flatten)]
+        redact: RedactArgs,
     },
     /// Print the steps of a session as text.
     Show { session: PathBuf },
+}
+
+/// Redaction is on by default: email addresses, payment card numbers and
+/// IBANs are replaced in the text, and fields they were typed into are
+/// blacked out in screenshots.
+#[derive(clap::Args)]
+struct RedactArgs {
+    /// Turn off pattern redaction (window exclusions still apply).
+    #[arg(long, conflicts_with = "redact_pattern")]
+    no_redact: bool,
+    /// Also redact matches of this regular expression. Repeatable.
+    #[arg(long, value_name = "REGEX")]
+    redact_pattern: Vec<String>,
+    /// Black out screenshots and text of windows whose title contains TEXT
+    /// (case-insensitive). Repeatable.
+    #[arg(long, value_name = "TEXT")]
+    exclude_window: Vec<String>,
+    /// Black out screenshots and text of windows of this process, e.g.
+    /// keepass.exe. Repeatable.
+    #[arg(long, value_name = "EXE")]
+    exclude_process: Vec<String>,
+}
+
+impl RedactArgs {
+    fn apply(self, session: &Session) -> Result<Redacted> {
+        let redactor = if self.no_redact {
+            Redactor::disabled()
+        } else {
+            Redactor::new(&self.redact_pattern).context("invalid --redact-pattern")?
+        };
+        let exclusions = Exclusions {
+            titles: self.exclude_window,
+            processes: self.exclude_process,
+        };
+        Ok(redact::redact(session, &redactor, &exclusions))
+    }
 }
 
 fn main() -> Result<()> {
@@ -88,6 +130,7 @@ fn main() -> Result<()> {
             revision,
             author,
             full_screen,
+            redact,
         } => {
             let opts = ExportOptions {
                 doc_number,
@@ -98,7 +141,7 @@ fn main() -> Result<()> {
                     ..Default::default()
                 },
             };
-            export(&session, docx, md, &opts)
+            export(&session, docx, md, redact, &opts)
         }
         Command::Show { session } => show(&session),
     }
@@ -167,6 +210,7 @@ fn export(
     session_dir: &Path,
     docx: Option<PathBuf>,
     md: Option<PathBuf>,
+    redact: RedactArgs,
     opts: &ExportOptions,
 ) -> Result<()> {
     let session = Session::load(session_dir)
@@ -174,6 +218,10 @@ fn export(
     if session.steps.is_empty() {
         bail!("session has no steps");
     }
+    let session = redact.apply(&session)?;
+    eprintln!(
+        "note: other text visible in screenshots is not detected yet; review the images before sharing."
+    );
     let docx = match (&docx, &md) {
         (None, None) => Some(session_dir.join("procedure.docx")),
         _ => docx,
