@@ -39,6 +39,12 @@ pub fn render_step(
         return Ok(None);
     };
     let path = session_dir.join(&shot.file);
+    if !path.exists() {
+        // A recording that crashed can reference a screenshot that was still
+        // queued for writing; export the step without an image.
+        eprintln!("warning: missing screenshot {}", path.display());
+        return Ok(None);
+    }
     let mut img = image::open(&path)
         .with_context(|| format!("reading {}", path.display()))?
         .into_rgba8();
