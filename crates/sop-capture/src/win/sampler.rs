@@ -1,43 +1,36 @@
-//! Samples the value of the field the user last clicked on its own thread.
+//! Reads the value of the field the user last clicked on its own thread.
 //!
 //! The worker thread is busy for a while after each click (UI Automation
-//! lookups, a screenshot, saving the session). The first click into an app
+//! lookups, a screenshot, saving the session); the first click into an app
 //! can take over a second while UI Automation connects to it. If the value
 //! were only read while the worker is idle, text typed during that time and
 //! then cleared by the next click (a "Send" button) would never be seen.
+//!
+//! The sampler keeps the field's latest value only until the next mouse
+//! press: a read counts only if no press happened by the time it completed
+//! ([`hook::clicks`] unchanged). After that the value is frozen, so the
+//! worker can settle the field however late it handles that press.
 
 use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use windows::Win32::UI::Accessibility::IUIAutomationElement;
 
-use super::{ComGuard, uia};
+use super::{ComGuard, hook, uia};
 
-/// How often the tracked field is read.
+/// How often the tracked field is read until the next press.
 const INTERVAL: Duration = Duration::from_millis(30);
-/// Samples kept per field; older ones are never needed.
-const KEEP: usize = 64;
-
-/// A value and when the read that produced it *completed*. A read that
-/// started before a click but finished after it may already show the effect
-/// of that click, so only completion times are safe to compare.
-type Sample = (Instant, String);
-
-/// The latest sample completed strictly before `t`.
-fn latest_before(samples: &[Sample], t: Instant) -> Option<&str> {
-    samples
-        .iter()
-        .filter(|(done, _)| *done < t)
-        .max_by_key(|(done, _)| *done)
-        .map(|(_, v)| v.as_str())
-}
+/// How long dropping the sampler waits for a read in progress (a hung app
+/// can block one until UI Automation times out).
+const STOP_WAIT: Duration = Duration::from_millis(300);
 
 /// UI Automation element shared with the sampler thread.
 struct Element(IUIAutomationElement);
@@ -54,10 +47,27 @@ unsafe impl Sync for Element {}
 #[derive(Default)]
 struct State {
     /// Bumped on every `watch`/`clear`, so a slow read of a previous field
-    /// is never recorded as a sample of the current one.
+    /// is never taken for the current one.
     generation: u64,
+    /// The tracked field.
     element: Option<Arc<Element>>,
-    samples: Vec<Sample>,
+    /// The press that selected it; set together with `element`.
+    seq: Option<u64>,
+    /// Latest value read before the next press.
+    latest: Option<String>,
+}
+
+impl State {
+    /// Records `value`, read for `generation`, if that field is still the
+    /// target and no press newer than the one that selected it happened by
+    /// the time the read completed (`clicks_now`).
+    fn offer(&mut self, generation: u64, clicks_now: u64, value: String) -> bool {
+        let current = self.generation == generation && self.seq == Some(clicks_now);
+        if current {
+            self.latest = Some(value);
+        }
+        current
+    }
 }
 
 pub struct FieldSampler {
@@ -67,16 +77,33 @@ pub struct FieldSampler {
 }
 
 impl FieldSampler {
+    /// Fails if the thread cannot start or join the COM apartment: without
+    /// it, typed text would be lost silently.
     pub fn start() -> Result<Self> {
         let state = Arc::new(Mutex::new(State::default()));
         let stop = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<()>>(1);
         let handle = {
             let (state, stop) = (state.clone(), stop.clone());
             thread::Builder::new()
                 .name("sop-field-sampler".into())
-                .spawn(move || run(&state, &stop))
+                .spawn(move || {
+                    let _com = match ComGuard::init() {
+                        Ok(c) => c,
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e));
+                            return;
+                        }
+                    };
+                    let _ = ready_tx.send(Ok(()));
+                    run(&state, &stop);
+                })
                 .context("spawning field sampler")?
         };
+        ready_rx
+            .recv()
+            .map_err(|_| anyhow!("field sampler exited during startup"))?
+            .context("starting field sampler")?;
         Ok(Self {
             state,
             stop,
@@ -84,13 +111,14 @@ impl FieldSampler {
         })
     }
 
-    /// Starts tracking `element`, seeded with the worker's own read of it
-    /// (completed at `read_done`), so there is always a baseline sample.
-    pub fn watch(&self, element: &IUIAutomationElement, read_done: Instant, value: String) {
+    /// Starts tracking `element`, selected by press number `seq`, seeded
+    /// with the worker's own read of it.
+    pub fn watch(&self, element: &IUIAutomationElement, seq: u64, value: String) {
         if let Ok(mut s) = self.state.lock() {
             s.generation += 1;
             s.element = Some(Arc::new(Element(element.clone())));
-            s.samples = vec![(read_done, value)];
+            s.seq = Some(seq);
+            s.latest = Some(value);
         }
     }
 
@@ -99,15 +127,14 @@ impl FieldSampler {
         if let Ok(mut s) = self.state.lock() {
             s.generation += 1;
             s.element = None;
-            s.samples.clear();
+            s.seq = None;
+            s.latest = None;
         }
     }
 
-    /// The tracked field's value as last read before `t` (e.g. the moment
-    /// the next click went down).
-    pub fn value_before(&self, t: Instant) -> Option<String> {
-        let s = self.state.lock().ok()?;
-        latest_before(&s.samples, t).map(str::to_owned)
+    /// The tracked field's value as last read before the next press.
+    pub fn latest(&self) -> Option<String> {
+        self.state.lock().ok()?.latest.clone()
     }
 }
 
@@ -115,33 +142,37 @@ impl Drop for FieldSampler {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
-            let _ = h.join();
+            // Join only if the thread finishes promptly; a read blocked by a
+            // hung app must not hold up the end of the recording. The
+            // thread exits by itself once that read returns.
+            let deadline = Instant::now() + STOP_WAIT;
+            while !h.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            }
         }
     }
 }
 
 fn run(state: &Mutex<State>, stop: &AtomicBool) {
-    // The element proxies belong to the MTA; without it no read can work.
-    let Ok(_com) = ComGuard::init() else {
-        return;
-    };
     while !stop.load(Ordering::Relaxed) {
-        let target = state
-            .lock()
-            .ok()
-            .and_then(|s| s.element.clone().map(|e| (s.generation, e)));
-        if let Some((generation, element)) = target
+        let target = state.lock().ok().and_then(|s| {
+            s.element
+                .clone()
+                .zip(s.seq)
+                .map(|(e, seq)| (s.generation, e, seq))
+        });
+        // Nothing to do once the next press happened: the value is frozen.
+        if let Some((generation, element, seq)) = target
+            && hook::clicks() == seq
             // `editable_value` refuses password fields.
             && let Some(value) = uia::editable_value(&element.0)
         {
-            let done = Instant::now();
-            if let Ok(mut s) = state.lock()
-                && s.generation == generation
-            {
-                if s.samples.len() >= KEEP {
-                    s.samples.remove(0);
-                }
-                s.samples.push((done, value));
+            let clicks_now = hook::clicks();
+            if let Ok(mut s) = state.lock() {
+                s.offer(generation, clicks_now, value);
             }
         }
         thread::sleep(INTERVAL);
@@ -152,31 +183,38 @@ fn run(state: &Mutex<State>, stop: &AtomicBool) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn picks_the_latest_read_completed_before_the_click() {
-        let t0 = Instant::now();
-        let at = |ms| t0 + Duration::from_millis(ms);
-        let samples = vec![
-            (at(0), String::new()),
-            (at(100), "PN-1234".to_string()),
-            // Completed after the click: may already show the cleared field.
-            (at(300), String::new()),
-        ];
-        assert_eq!(latest_before(&samples, at(250)), Some("PN-1234"));
-        assert_eq!(latest_before(&samples, at(50)), Some(""));
-        assert_eq!(latest_before(&samples, at(0)), None);
+    /// A state tracking a field selected by press `seq`. `offer` does not
+    /// touch the element, so none is needed (and none can exist without COM).
+    fn tracking(seq: u64) -> State {
+        State {
+            generation: 7,
+            element: None,
+            seq: Some(seq),
+            latest: Some(String::new()),
+        }
     }
 
     #[test]
-    fn order_of_samples_does_not_matter() {
-        let t0 = Instant::now();
-        let samples = vec![
-            (t0 + Duration::from_millis(20), "b".to_string()),
-            (t0 + Duration::from_millis(10), "a".to_string()),
-        ];
-        assert_eq!(
-            latest_before(&samples, t0 + Duration::from_millis(30)),
-            Some("b")
-        );
+    fn reads_before_the_next_press_are_kept() {
+        let mut s = tracking(3);
+        assert!(s.offer(7, 3, "PN-1234".into()));
+        assert_eq!(s.latest.as_deref(), Some("PN-1234"));
+    }
+
+    #[test]
+    fn a_read_completed_after_the_next_press_is_discarded() {
+        // Save went down while the read was in flight: it may show the
+        // cleared field.
+        let mut s = tracking(3);
+        s.offer(7, 3, "PN-1234".into());
+        assert!(!s.offer(7, 4, String::new()));
+        assert_eq!(s.latest.as_deref(), Some("PN-1234"));
+    }
+
+    #[test]
+    fn a_read_of_a_previous_field_is_discarded() {
+        let mut s = tracking(3);
+        assert!(!s.offer(6, 3, "other".into()));
+        assert_eq!(s.latest.as_deref(), Some(""));
     }
 }

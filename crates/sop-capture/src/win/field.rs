@@ -24,8 +24,9 @@ impl FieldValue {
     }
 
     /// For a repeat click on the field already being tracked: `baseline` is
-    /// its value from idle polling just before this click, which stays
-    /// trustworthy however late the click itself is handled.
+    /// its last value read before this click went down (the sampler stops at
+    /// each press), which stays trustworthy however late the click itself is
+    /// handled.
     pub fn with_baseline(baseline: String, current: String) -> Self {
         Self {
             baseline: Some(baseline),

@@ -135,7 +135,7 @@ impl Timing {
         }
     }
 
-    fn report(&self, step: usize) -> Option<String> {
+    fn report(&self, click: u64) -> Option<String> {
         self.on.then(|| {
             let ms = |d: Duration| d.as_millis();
             let phases: Vec<String> = self
@@ -144,7 +144,7 @@ impl Timing {
                 .map(|(p, d)| format!("{p} {}", ms(*d)))
                 .collect();
             format!(
-                "step {step}: queued {} ms, then {} (ms)",
+                "click {click}: queued {} ms, then {} (ms)",
                 ms(self.start.saturating_duration_since(self.at)),
                 phases.join(", ")
             )
@@ -286,14 +286,19 @@ pub fn record(
             Ok(HookEvent::StopHotkey) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             // The pending field is read by the sampler thread.
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Ok(HookEvent::ButtonDown { button, pt, at }) => {
+            Ok(HookEvent::ButtonDown {
+                button,
+                pt,
+                at,
+                seq,
+            }) => {
                 let root = screen::root_window_at(pt);
                 if let Some(w) = root
                     && (ignored.contains(&w) || screen::process_id(w) == own_pid)
                 {
                     continue;
                 }
-                rec.on_click(button, pt, at, root);
+                rec.on_click(button, pt, at, seq, root);
                 presses += 1;
             }
         }
@@ -326,6 +331,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         button: sop_core::MouseButton,
         pt: Point,
         at: Instant,
+        seq: u64,
         root: Option<HWND>,
     ) {
         let at_ms = at.saturating_duration_since(self.started).as_millis() as u64;
@@ -341,8 +347,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         // screenshot and property reads, so the user has had as little time
         // as possible to type into it.
         let first_read = element.as_ref().and_then(uia::editable_value);
-        let read_done = Instant::now();
-        let read_was_late = read_done.saturating_duration_since(at) > LATE_READ;
+        let read_was_late = at.elapsed() > LATE_READ;
         timing.mark("value");
 
         // Settle the previous field, then hand the new one to the sampler
@@ -350,12 +355,13 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         // click into an app), and text typed meanwhile must still be seen.
         let mut prev = self.pending.take();
         if let Some(p) = prev.as_mut()
-            && let Some(v) = self.sampler.value_before(at)
+            && let Some(v) = self.sampler.latest()
         {
             p.value.observe(v);
         }
         match (&element, &first_read) {
-            (Some(el), Some(v)) => self.sampler.watch(el, read_done, v.clone()),
+            // Documents are whole files, not inputs (see below): not tracked.
+            (Some(el), Some(v)) if !uia::is_document(el) => self.sampler.watch(el, seq, v.clone()),
             _ => self.sampler.clear(),
         }
 
@@ -367,7 +373,8 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         timing.mark("window");
 
         // A repeat click on the field being tracked (e.g. a double-click to
-        // select a word) keeps its polled value as the trusted baseline.
+        // select a word) keeps its last value read before this click as the trusted
+        // baseline.
         let repeat_baseline = prev
             .as_ref()
             .zip(element.as_ref())
@@ -441,7 +448,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             }
         }
         timing.mark("save");
-        if let Some(line) = timing.report(self.session.steps.len()) {
+        if let Some(line) = timing.report(seq) {
             (self.on_event)(RecorderEvent::Trace(line));
         }
     }
@@ -480,7 +487,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         // stands in if that read fails.
         let mut last = self.pending.take();
         if let Some(f) = last.as_mut()
-            && let Some(v) = self.sampler.value_before(Instant::now())
+            && let Some(v) = self.sampler.latest()
         {
             f.value.observe(v);
         }
