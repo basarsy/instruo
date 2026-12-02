@@ -33,7 +33,7 @@ enum Command {
         /// Title of the procedure.
         #[arg(short, long, default_value = "Untitled procedure")]
         title: String,
-        /// Session directory [default: %LOCALAPPDATA%\sop-recorder\sessions\<timestamp>].
+        /// Session directory [default: a new timestamped folder in %LOCALAPPDATA%\sop-recorder\sessions].
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// Stop after this many seconds.
@@ -47,7 +47,7 @@ enum Command {
     Export {
         /// Session directory (contains session.json).
         session: PathBuf,
-        /// Output .docx path [default: <session>/procedure.docx when no format is given].
+        /// Output .docx path [default: procedure.docx in the session directory, if no format is given].
         #[arg(long, value_name = "FILE")]
         docx: Option<PathBuf>,
         /// Output directory for procedure.md + images.
@@ -107,7 +107,7 @@ fn main() -> Result<()> {
 fn default_session_dir() -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set; pass --out")?;
     // Local time keeps folder names meaningful to the user.
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
+    let stamp = sop_core::local_stamp_now();
     Ok(PathBuf::from(base)
         .join("sop-recorder")
         .join("sessions")

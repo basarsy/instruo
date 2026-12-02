@@ -11,7 +11,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
 use image::RgbaImage;
 use sop_core::{
     Action, ControlKind, ElementInfo, Point, Screenshot, Session, Step, WindowInfo,
@@ -178,7 +177,7 @@ pub fn record(
         on_event,
         uia: uia::Uia::new()?,
         writer: ShotWriter::start()?,
-        session: Session::new(opts.title.clone(), Utc::now()),
+        session: Session::new(opts.title.clone(), sop_core::Timestamp::now()),
         started: Instant::now(),
         shot_seq: 0,
         pending: None,
@@ -373,7 +372,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
                 step.screenshot = None;
             }
         }
-        self.session.ended_at = Some(Utc::now());
+        self.session.ended_at = Some(sop_core::Timestamp::now());
         self.session
             .save(&self.opts.session_dir)
             .context("saving session")?;

@@ -37,11 +37,7 @@ pub fn write_markdown(
             }
         )?;
     }
-    writeln!(
-        md,
-        "| **Recorded on** | {} |\n",
-        session.started_at.format("%Y-%m-%d")
-    )?;
+    writeln!(md, "| **Recorded on** | {} |\n", session.recorded_date())?;
     writeln!(md, "## Procedure\n")?;
 
     let mut prev = None;
