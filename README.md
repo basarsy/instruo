@@ -53,6 +53,11 @@ you can export again with different settings.
   the document: typed values, control labels, window titles and the title.
 - A field that one of these values was typed into is blacked out in every
   screenshot of that app, following the window if it moved.
+- Every screenshot is scanned with Windows' built-in OCR (on-device, no
+  network), and matching text is blacked out wherever it appears on
+  screen. If OCR is unavailable (no OCR language installed) or fails, the
+  export stops instead of writing unscanned images. `--no-ocr` skips the
+  scan.
 - `--redact-pattern REGEX` adds your own patterns, for example
   `--redact-pattern 'EMP-\d{5}'`. Repeatable.
 - `--exclude-window TEXT` (title contains TEXT, case-insensitive) and
@@ -61,15 +66,17 @@ you can export again with different settings.
   repeatable.
 - `--no-redact` turns off the patterns. Exclusions still apply.
 
-Other text that is only visible in a screenshot (for example a customer
-name in a table) is not detected yet. On-device OCR is next on the roadmap.
+OCR reduces the risk but does not remove it: it can misread or miss text,
+especially very small, stylized or low-contrast text, and it only finds
+what the patterns describe (a customer name needs your own
+`--redact-pattern`). Review the images before sharing a document.
 
 ## Architecture
 
 ```
 crates/
   sop-core     session model (session.json), click normalization, step text templates   (platform-independent)
-  sop-capture  Windows recorder: WH_MOUSE_LL hook thread -> channel -> worker (UIA + GDI screenshot)
+  sop-capture  Windows recorder: WH_MOUSE_LL hook thread -> channel -> worker (UIA + GDI screenshot); on-device OCR for redaction
   sop-export   cropping/highlighting, DOCX (docx-rs) and Markdown writers
 apps/
   sop-cli      `sop` binary
@@ -151,18 +158,16 @@ powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.e
   recorded.
 - Apps without UI Automation support (Citrix/RDP sessions, some legacy or
   custom-drawn UIs) produce location-only steps. An OCR fallback is planned.
-- Screenshot redaction covers only fields that received a sensitive value
-  and excluded windows. Other on-screen text is not detected until OCR
-  lands; review images before sharing a document.
+- Screenshot redaction depends on OCR, which can miss small or unusual
+  text; review images before sharing a document.
 - Live progress output shows raw clicks. Double-clicks are merged when the
   session is saved.
 
 ## Roadmap
 
-1. Redaction: on-device Windows OCR, so the patterns also find text that
-   is only visible in screenshots. (Patterns and excluded windows are done.)
-2. Desktop editor (Tauri): reorder, edit and re-crop steps, then export.
-3. Optional AI pass to polish wording and draft Purpose/Scope (local model
+1. Desktop editor (Tauri): reorder, edit and re-crop steps, then export,
+   including manual redaction boxes.
+2. Optional AI pass to polish wording and draft Purpose/Scope (local model
    or a configured endpoint).
-4. Voice narration with local Whisper.
-5. Re-record and diff to produce a new revision when the UI changes.
+3. Voice narration with local Whisper.
+4. Re-record and diff to produce a new revision when the UI changes.

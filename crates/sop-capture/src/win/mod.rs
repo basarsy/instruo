@@ -1,5 +1,6 @@
 mod field;
 mod hook;
+pub mod ocr;
 mod screen;
 mod uia;
 

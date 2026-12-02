@@ -46,12 +46,21 @@ $btn  = New-Object System.Windows.Forms.Button  -Property @{ Text = 'Save'; Left
 $list = New-Object System.Windows.Forms.ListBox -Property @{ Left = 20; Top = 110; Width = 200; Height = 100 }
 [void]$list.Items.AddRange(@('Item A', 'Item B', 'Item C'))
 $chk  = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Approved'; Left = 250; Top = 110; Width = 150 }
+# Sensitive text that is only visible on screen: OCR must find and mask it.
+$mailPrefix = 'Contact: '; $mailText = 'jane.doe@example.com'
+$mail = New-Object System.Windows.Forms.Label -Property @{ Text = "$mailPrefix$mailText"; Left = 20; Top = 230; Width = 400 }
 $btn.Add_Click({ $tb.Text = '' })   # like a "Send" button: clears the field on click
-$form.Controls.AddRange(@($lbl, $tb, $pw, $btn, $list, $chk))
+$form.Controls.AddRange(@($lbl, $tb, $pw, $btn, $list, $chk, $mail))
 $form.Show()
 function Pump($ms) { $end = (Get-Date).AddMilliseconds($ms); while ((Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 } }
 function Center($c) { $c.PointToScreen([System.Drawing.Point]::new([int]($c.Width / 2), [int]($c.Height / 2))) }
 Pump 500
+# Screen box around the email address's glyphs (inset to stay clear of
+# measuring padding), for the OCR check.
+$x0 = [System.Windows.Forms.TextRenderer]::MeasureText($mailPrefix, $mail.Font).Width
+$sz = [System.Windows.Forms.TextRenderer]::MeasureText($mailText, $mail.Font)
+$tl = $mail.PointToScreen([System.Drawing.Point]::new($x0 + 4, 3))
+$mailBox = [System.Drawing.Rectangle]::new($tl.X, $tl.Y, $sz.Width - 8, $sz.Height - 6)
 
 # --- record ----------------------------------------------------------------
 $proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
@@ -122,6 +131,35 @@ if (Test-Path $json) {
     Check ($LASTEXITCODE -eq 0) 'export succeeds'
     Check ((Test-Path $docx) -and (Get-Item $docx).Length -gt 10KB) 'DOCX written with images'
     Check (Test-Path (Join-Path $Out 'export/md/procedure.md')) 'Markdown written'
+
+    # The email label is never clicked or typed: only OCR can find it.
+    # Black text on a light background is partly dark anyway, so the box
+    # must be almost entirely black, and an export without OCR is the
+    # control that it is not.
+    function DarkShare($dir) {
+        $img = Join-Path $dir 'images/step-001.png'
+        if (-not (Test-Path $img)) { return -1 }
+        $screen = [System.Windows.Forms.Screen]::FromRectangle($mailBox).Bounds
+        $bmp = [System.Drawing.Bitmap]::new($img)
+        $k = $bmp.Width / $screen.Width
+        $dark = 0; $all = 0
+        for ($y = $mailBox.Top; $y -lt $mailBox.Bottom; $y++) {
+            for ($x = $mailBox.Left; $x -lt $mailBox.Right; $x++) {
+                $c = $bmp.GetPixel([int](($x - $screen.X) * $k), [int](($y - $screen.Y) * $k))
+                $all++; if ($c.R -lt 40 -and $c.G -lt 40 -and $c.B -lt 40) { $dark++ }
+            }
+        }
+        $bmp.Dispose()
+        return $dark / [Math]::Max($all, 1)
+    }
+    $ocrDir = Join-Path $Out 'export/ocr'
+    & $Exe export $session --md $ocrDir --full-screen | Out-Null
+    Check ($LASTEXITCODE -eq 0) 'export with OCR succeeds'
+    $plainDir = Join-Path $Out 'export/no-ocr'
+    & $Exe export $session --md $plainDir --full-screen --no-ocr | Out-Null
+    $masked = DarkShare $ocrDir; $plain = DarkShare $plainDir
+    Check ($masked -ge 0.8) ("on-screen email address is blacked out ({0:P0} of its box is black)" -f $masked)
+    Check ($plain -ge 0 -and $plain -lt 0.5) ("without OCR it stays readable ({0:P0} black; control)" -f $plain)
 }
 
 if ($failures.Count -gt 0) {
