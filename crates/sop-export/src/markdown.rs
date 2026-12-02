@@ -10,6 +10,9 @@ use sop_core::{
 
 use crate::{ExportOptions, render::render_step};
 
+/// Writes `procedure.md` and its images. Steps whose screenshot file is
+/// missing are written without an image; use [`crate::missing_screenshots`]
+/// to report them.
 pub fn write_markdown(
     session_dir: &Path,
     redacted: &Redacted,

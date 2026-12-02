@@ -4,7 +4,10 @@ pub mod docx;
 pub mod markdown;
 pub mod render;
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 pub use docx::write_docx;
 pub use markdown::write_markdown;
@@ -16,14 +19,18 @@ use sop_core::Session;
 /// queued for writing; exporters show those steps without an image, and
 /// callers decide how to report it.
 pub fn missing_screenshots(session_dir: &Path, session: &Session) -> Vec<PathBuf> {
-    let mut missing: Vec<PathBuf> = Vec::new();
-    for shot in session.steps.iter().filter_map(|s| s.screenshot.as_ref()) {
-        let path = session_dir.join(&shot.file);
-        if !missing.contains(&path) && !path.exists() {
-            missing.push(path);
-        }
-    }
-    missing
+    // Steps share files (text entry reuses the next click's screenshot).
+    let files: BTreeSet<&str> = session
+        .steps
+        .iter()
+        .filter_map(|s| s.screenshot.as_ref())
+        .map(|s| s.file.as_str())
+        .collect();
+    files
+        .into_iter()
+        .map(|f| session_dir.join(f))
+        .filter(|p| !p.exists())
+        .collect()
 }
 
 #[cfg(test)]

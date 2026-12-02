@@ -22,6 +22,8 @@ const MAX_H_EMU: u64 = 6_858_000;
 const PLACEHOLDER: &str = "[To be completed]";
 const GREY: &str = "7F7F7F";
 
+/// Writes a Word document. Steps whose screenshot file is missing are
+/// written without an image; use [`crate::missing_screenshots`] to report them.
 pub fn write_docx(
     session_dir: &Path,
     redacted: &Redacted,
