@@ -16,7 +16,7 @@ pub fn write_markdown(
     meta: &ExportOptions,
     out_dir: &Path,
 ) -> Result<()> {
-    let session = &redacted.session;
+    let session = redacted.session();
     let images = out_dir.join("images");
     fs::create_dir_all(&images).with_context(|| format!("creating {}", images.display()))?;
 

@@ -140,17 +140,3 @@ fn docx_check_would_catch_a_leak() {
     // Guards the test above against passing vacuously.
     assert!(docx_json(&Redactor::disabled(), "docx-plain").contains(SECRET));
 }
-
-#[test]
-fn export_refuses_a_session_changed_after_redaction() {
-    let dir = temp_dir("stale");
-    let s = session(&dir);
-    let mut r = redact(&s, &Redactor::new(&[]).unwrap(), &Exclusions::default());
-    r.session.steps.push(r.session.steps[0].clone());
-    let err = write_markdown(&dir, &r, &opts(), &dir.join("md")).unwrap_err();
-    assert!(
-        format!("{err:#}").contains("redaction mask missing"),
-        "{err:#}"
-    );
-    fs::remove_dir_all(&dir).unwrap();
-}

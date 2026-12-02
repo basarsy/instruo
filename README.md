@@ -52,12 +52,13 @@ you can export again with different settings.
   (checksum-checked) are replaced with `[REDACTED]` wherever they appear in
   the document: typed values, control labels, window titles and the title.
 - A field that one of these values was typed into is blacked out in every
-  screenshot of that window.
+  screenshot of that app, following the window if it moved.
 - `--redact-pattern REGEX` adds your own patterns, for example
   `--redact-pattern 'EMP-\d{5}'`. Repeatable.
 - `--exclude-window TEXT` (title contains TEXT, case-insensitive) and
-  `--exclude-process EXE` black out whole screenshots of matching windows.
-  Both are repeatable.
+  `--exclude-process EXE` black out whole screenshots of matching windows
+  and replace their window title, control labels and typed values. Both are
+  repeatable.
 - `--no-redact` turns off the patterns. Exclusions still apply.
 
 Other text that is only visible in a screenshot (for example a customer

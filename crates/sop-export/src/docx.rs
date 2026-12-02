@@ -28,7 +28,7 @@ pub fn write_docx(
     meta: &ExportOptions,
     out: &Path,
 ) -> Result<()> {
-    let session = &redacted.session;
+    let session = redacted.session();
     let mut doc = with_styles(Docx::new());
 
     doc = doc.add_paragraph(para("Title").add_run(Run::new().add_text(&session.title)));

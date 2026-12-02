@@ -84,12 +84,12 @@ struct RedactArgs {
     /// Also redact matches of this regular expression. Repeatable.
     #[arg(long, value_name = "REGEX")]
     redact_pattern: Vec<String>,
-    /// Black out screenshots of windows whose title contains TEXT
+    /// Black out screenshots and text of windows whose title contains TEXT
     /// (case-insensitive). Repeatable.
     #[arg(long, value_name = "TEXT")]
     exclude_window: Vec<String>,
-    /// Black out screenshots of windows of this process, e.g. keepass.exe.
-    /// Repeatable.
+    /// Black out screenshots and text of windows of this process, e.g.
+    /// keepass.exe. Repeatable.
     #[arg(long, value_name = "EXE")]
     exclude_process: Vec<String>,
 }
