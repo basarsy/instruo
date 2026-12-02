@@ -53,7 +53,25 @@ pub enum RecorderEvent<'a> {
 mod win;
 
 #[cfg(windows)]
-pub use win::{enable_dpi_awareness, record};
+pub use win::{enable_dpi_awareness, ocr::Ocr, record};
+
+/// On-device OCR is only available on Windows; [`Ocr::new`] fails elsewhere.
+#[cfg(not(windows))]
+pub struct Ocr;
+
+#[cfg(not(windows))]
+impl Ocr {
+    pub fn new() -> anyhow::Result<Self> {
+        anyhow::bail!("on-device OCR is only available on Windows")
+    }
+
+    pub fn read_file(
+        &self,
+        _path: &std::path::Path,
+    ) -> anyhow::Result<Vec<Vec<sop_core::redact::OcrWord>>> {
+        anyhow::bail!("on-device OCR is only available on Windows")
+    }
+}
 
 #[cfg(not(windows))]
 pub fn enable_dpi_awareness() -> anyhow::Result<()> {

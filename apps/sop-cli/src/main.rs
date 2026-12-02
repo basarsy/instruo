@@ -1,6 +1,7 @@
 //! `sop` – record a procedure once, export a work instruction.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -11,9 +12,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use sop_capture::{RecordOptions, RecorderEvent, STOP_HOTKEY_LABEL};
+use sop_capture::{Ocr, RecordOptions, RecorderEvent, STOP_HOTKEY_LABEL};
 use sop_core::{
-    Session,
+    Point, Rect, Session,
     redact::{self, Exclusions, Redacted, Redactor},
     text,
 };
@@ -74,13 +75,17 @@ enum Command {
 }
 
 /// Redaction is on by default: email addresses, payment card numbers and
-/// IBANs are replaced in the text, and fields they were typed into are
-/// blacked out in screenshots.
+/// IBANs are replaced in the text and blacked out in screenshots, which are
+/// scanned with on-device OCR.
 #[derive(clap::Args)]
 struct RedactArgs {
     /// Turn off pattern redaction (window exclusions still apply).
     #[arg(long, conflicts_with = "redact_pattern")]
     no_redact: bool,
+    /// Do not scan screenshots with OCR. Only fields a sensitive value was
+    /// typed into, and excluded windows, are then blacked out.
+    #[arg(long)]
+    no_ocr: bool,
     /// Also redact matches of this regular expression. Repeatable.
     #[arg(long, value_name = "REGEX")]
     redact_pattern: Vec<String>,
@@ -95,7 +100,7 @@ struct RedactArgs {
 }
 
 impl RedactArgs {
-    fn apply(self, session: &Session) -> Result<Redacted> {
+    fn apply(self, session_dir: &Path, session: &Session) -> Result<Redacted> {
         let redactor = if self.no_redact {
             Redactor::disabled()
         } else {
@@ -105,8 +110,65 @@ impl RedactArgs {
             titles: self.exclude_window,
             processes: self.exclude_process,
         };
-        Ok(redact::redact(session, &redactor, &exclusions))
+        let mut redacted = redact::redact(session, &redactor, &exclusions);
+        if self.no_redact {
+            return Ok(redacted);
+        }
+        if self.no_ocr {
+            eprintln!(
+                "note: --no-ocr: other text visible in screenshots is not redacted; \
+                 review the images before sharing."
+            );
+            return Ok(redacted);
+        }
+        mask_screenshot_text(session_dir, session, &redactor, &mut redacted)?;
+        Ok(redacted)
     }
+}
+
+/// Scans every screenshot with on-device OCR and blacks out sensitive
+/// text. Any OCR failure stops the export: an unscanned image must not be
+/// written as if it had been redacted.
+fn mask_screenshot_text(
+    session_dir: &Path,
+    session: &Session,
+    redactor: &Redactor,
+    redacted: &mut Redacted,
+) -> Result<()> {
+    const HINT: &str = "pass --no-ocr to export without scanning screenshots";
+    let shots: BTreeMap<&str, Point> = session
+        .steps
+        .iter()
+        .filter_map(|s| s.screenshot.as_ref())
+        .map(|s| (s.file.as_str(), s.origin))
+        .collect();
+    if shots.is_empty() {
+        return Ok(());
+    }
+    let ocr = Ocr::new().context(HINT)?;
+    eprintln!("Scanning {} screenshots for sensitive text...", shots.len());
+    let mut found = 0;
+    for (file, origin) in shots {
+        let path = session_dir.join(file);
+        if !path.exists() {
+            continue; // exported without an image
+        }
+        let lines = ocr.read_file(&path).context(HINT)?;
+        let rects: Vec<Rect> = redactor
+            .sensitive_words(&lines)
+            .into_iter()
+            .map(|r| Rect {
+                left: r.left + origin.x,
+                top: r.top + origin.y,
+                right: r.right + origin.x,
+                bottom: r.bottom + origin.y,
+            })
+            .collect();
+        found += rects.len();
+        redacted.add_rects(file, &rects);
+    }
+    eprintln!("Blacked out {found} pieces of sensitive text in screenshots.");
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -218,10 +280,7 @@ fn export(
     if session.steps.is_empty() {
         bail!("session has no steps");
     }
-    let session = redact.apply(&session)?;
-    eprintln!(
-        "note: other text visible in screenshots is not detected yet; review the images before sharing."
-    );
+    let session = redact.apply(session_dir, &session)?;
     let docx = match (&docx, &md) {
         (None, None) => Some(session_dir.join("procedure.docx")),
         _ => docx,

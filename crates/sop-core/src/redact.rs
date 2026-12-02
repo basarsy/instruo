@@ -158,6 +158,56 @@ impl Redactor {
         out.push_str(&text[pos..]);
         out
     }
+
+    /// Bounds of the OCR words that are part of a sensitive match.
+    ///
+    /// Each line is searched twice: with its words joined by spaces (a card
+    /// number OCR splits into four groups), and with nearly touching words
+    /// joined directly (an email address OCR splits at a dot). Extra
+    /// matches only over-mask.
+    pub fn sensitive_words(&self, lines: &[Vec<OcrWord>]) -> Vec<Rect> {
+        let mut out = Vec::new();
+        for line in lines {
+            for join_touching in [false, true] {
+                let mut text = String::new();
+                let mut spans = Vec::with_capacity(line.len());
+                for (i, w) in line.iter().enumerate() {
+                    if i > 0 && !(join_touching && touching(&line[i - 1].bounds, &w.bounds)) {
+                        text.push(' ');
+                    }
+                    let start = text.len();
+                    text.push_str(&w.text);
+                    spans.push(start..text.len());
+                }
+                let hits = self.find(&text);
+                for (w, span) in line.iter().zip(&spans) {
+                    if hits
+                        .iter()
+                        .any(|h| h.start < span.end && span.start < h.end)
+                        && !out.contains(&w.bounds)
+                    {
+                        out.push(w.bounds);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether `b` starts closer after `a` than a normal word space (about a
+/// quarter of the text height).
+fn touching(a: &Rect, b: &Rect) -> bool {
+    let height = a.height().max(b.height()).max(1);
+    (b.left - a.right) * 4 < height
+}
+
+/// A word found by OCR. `bounds` uses whatever coordinates the caller
+/// wants the resulting masks in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrWord {
+    pub text: String,
+    pub bounds: Rect,
 }
 
 /// Windows whose screenshots are blacked out entirely.
@@ -529,6 +579,51 @@ mod tests {
             width: 1,
             height: 1,
         })
+    }
+
+    /// Words on line `row`, each 90 px wide, 100 px apart, 20 px tall.
+    fn words(row: i32, line: &[&str]) -> Vec<OcrWord> {
+        line.iter()
+            .enumerate()
+            .map(|(i, t)| OcrWord {
+                text: (*t).into(),
+                bounds: Rect {
+                    left: i as i32 * 100,
+                    top: row * 30,
+                    right: i as i32 * 100 + 90,
+                    bottom: row * 30 + 20,
+                },
+            })
+            .collect()
+    }
+
+    /// (row, column) of each masked word.
+    fn cells(rects: &[Rect]) -> Vec<(i32, i32)> {
+        let mut v: Vec<_> = rects.iter().map(|r| (r.top / 30, r.left / 100)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn ocr_words_inside_a_match_are_masked() {
+        let lines = vec![
+            words(0, &["Customer:", "jane.doe@example.com", "(VIP)"]),
+            words(1, &["Card", "4111", "1111", "1111", "1111", "exp", "12/25"]),
+            words(2, &["Nothing", "to", "see", "4111"]),
+        ];
+        let rects = r().sensitive_words(&lines);
+        assert_eq!(cells(&rects), [(0, 1), (1, 1), (1, 2), (1, 3), (1, 4)]);
+    }
+
+    #[test]
+    fn ocr_words_split_inside_an_email_are_masked() {
+        let mut line = words(0, &["Mail", "jane.doe@example.", "com"]);
+        // OCR split the address at a dot: the pieces nearly touch.
+        line[2].bounds.left = line[1].bounds.right + 2;
+        line[2].bounds.right = line[2].bounds.left + 30;
+        let rects = r().sensitive_words(&[line]);
+        assert_eq!(cells(&rects).len(), 2);
+        assert!(rects.iter().all(|r| r.left >= 100), "label is not masked");
     }
 
     #[test]

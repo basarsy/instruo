@@ -46,12 +46,19 @@ $btn  = New-Object System.Windows.Forms.Button  -Property @{ Text = 'Save'; Left
 $list = New-Object System.Windows.Forms.ListBox -Property @{ Left = 20; Top = 110; Width = 200; Height = 100 }
 [void]$list.Items.AddRange(@('Item A', 'Item B', 'Item C'))
 $chk  = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Approved'; Left = 250; Top = 110; Width = 150 }
+# Sensitive text that is only visible on screen: OCR must find and mask it.
+$mailPrefix = 'Contact: '; $mailText = 'jane.doe@example.com'
+$mail = New-Object System.Windows.Forms.Label -Property @{ Text = "$mailPrefix$mailText"; Left = 20; Top = 230; Width = 400 }
 $btn.Add_Click({ $tb.Text = '' })   # like a "Send" button: clears the field on click
-$form.Controls.AddRange(@($lbl, $tb, $pw, $btn, $list, $chk))
+$form.Controls.AddRange(@($lbl, $tb, $pw, $btn, $list, $chk, $mail))
 $form.Show()
 function Pump($ms) { $end = (Get-Date).AddMilliseconds($ms); while ((Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 } }
 function Center($c) { $c.PointToScreen([System.Drawing.Point]::new([int]($c.Width / 2), [int]($c.Height / 2))) }
 Pump 500
+# Screen point in the middle of the email address, for the OCR check.
+$x0 = [System.Windows.Forms.TextRenderer]::MeasureText($mailPrefix, $mail.Font).Width
+$w = [System.Windows.Forms.TextRenderer]::MeasureText($mailText, $mail.Font).Width
+$mailPoint = $mail.PointToScreen([System.Drawing.Point]::new($x0 + [int]($w / 2), [int]($mail.Height / 2)))
 
 # --- record ----------------------------------------------------------------
 $proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
@@ -122,6 +129,23 @@ if (Test-Path $json) {
     Check ($LASTEXITCODE -eq 0) 'export succeeds'
     Check ((Test-Path $docx) -and (Get-Item $docx).Length -gt 10KB) 'DOCX written with images'
     Check (Test-Path (Join-Path $Out 'export/md/procedure.md')) 'Markdown written'
+
+    # The email label is never clicked or typed: only OCR can find it.
+    $ocrDir = Join-Path $Out 'export/ocr'
+    & $Exe export $session --md $ocrDir --full-screen | Out-Null
+    Check ($LASTEXITCODE -eq 0) 'export with OCR succeeds'
+    $img = Join-Path $ocrDir 'images/step-001.png'
+    if (Test-Path $img) {
+        $p = $mailPoint
+        $screen = [System.Windows.Forms.Screen]::FromPoint($p).Bounds
+        $bmp = [System.Drawing.Bitmap]::new($img)
+        $scale = $bmp.Width / $screen.Width
+        $px = $bmp.GetPixel([int](($p.X - $screen.X) * $scale), [int](($p.Y - $screen.Y) * $scale))
+        $bmp.Dispose()
+        Check ($px.R -lt 40 -and $px.G -lt 40 -and $px.B -lt 40) "on-screen email address is blacked out (pixel $($px.R),$($px.G),$($px.B))"
+    } else {
+        Check $false 'OCR export wrote the first screenshot'
+    }
 }
 
 if ($failures.Count -gt 0) {
