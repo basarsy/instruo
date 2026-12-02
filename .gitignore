@@ -1,0 +1,14 @@
+/target/
+
+# Recordings and exports contain screenshots of real work. Never commit them.
+/sessions/
+*.docx
+procedure.md
+shots/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store

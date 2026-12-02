@@ -1,0 +1,69 @@
+//! Markdown export: `<out_dir>/procedure.md` plus `<out_dir>/images/`.
+
+use std::{fmt::Write as _, fs, path::Path};
+
+use anyhow::{Context, Result};
+use sop_core::{
+    Session,
+    text::{self, escape_md},
+};
+
+use crate::{ExportOptions, render::render_step};
+
+pub fn write_markdown(
+    session_dir: &Path,
+    session: &Session,
+    meta: &ExportOptions,
+    out_dir: &Path,
+) -> Result<()> {
+    let images = out_dir.join("images");
+    fs::create_dir_all(&images).with_context(|| format!("creating {}", images.display()))?;
+
+    let mut md = String::new();
+    writeln!(md, "# {}\n", escape_md(&session.title))?;
+    writeln!(md, "| | |\n|---|---|")?;
+    for (k, v) in [
+        ("Document no.", meta.doc_number.as_str()),
+        ("Revision", meta.revision.as_str()),
+        ("Author", meta.author.as_str()),
+    ] {
+        writeln!(
+            md,
+            "| **{k}** | {} |",
+            if v.is_empty() {
+                "—".to_string()
+            } else {
+                escape_md(v)
+            }
+        )?;
+    }
+    writeln!(
+        md,
+        "| **Recorded on** | {} |\n",
+        session.started_at.format("%Y-%m-%d")
+    )?;
+    writeln!(md, "## Procedure\n")?;
+
+    let mut prev = None;
+    for (i, step) in session.steps.iter().enumerate() {
+        let n = i + 1;
+        if text::window_changed(prev, step) && !step.window.title.is_empty() {
+            writeln!(
+                md,
+                "_In the **{}** window:_\n",
+                escape_md(&step.window.title)
+            )?;
+        }
+        writeln!(md, "{n}. {}\n", text::instruction_markdown(step))?;
+        if let Some(img) = render_step(session_dir, step, meta.render)? {
+            let name = format!("step-{n:03}.png");
+            img.save(images.join(&name))
+                .with_context(|| format!("writing {name}"))?;
+            writeln!(md, "   ![Step {n}](images/{name})\n")?;
+        }
+        prev = Some(step);
+    }
+
+    let path = out_dir.join("procedure.md");
+    fs::write(&path, md).with_context(|| format!("writing {}", path.display()))
+}
