@@ -7,8 +7,15 @@
 
 use std::{fs, io, path::Path};
 
-use chrono::{DateTime, Utc};
+pub use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+
+/// Local-time stamp with millisecond precision for naming session
+/// directories, e.g. `20261202-142530-123`.
+pub fn local_stamp_now() -> String {
+    let now = jiff::ZonedDateTime::now();
+    format!("{}-{:03}", now.strftime("%Y%m%d-%H%M%S"), now.millisecond())
+}
 
 /// Current on-disk format version of `session.json`.
 pub const SESSION_FORMAT_VERSION: u32 = 1;
@@ -193,13 +200,13 @@ impl Step {
 pub struct Session {
     pub format_version: u32,
     pub title: String,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: Option<DateTime<Utc>>,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
     pub steps: Vec<Step>,
 }
 
 impl Session {
-    pub fn new(title: impl Into<String>, started_at: DateTime<Utc>) -> Self {
+    pub fn new(title: impl Into<String>, started_at: Timestamp) -> Self {
         Self {
             format_version: SESSION_FORMAT_VERSION,
             title: title.into(),
@@ -207,6 +214,14 @@ impl Session {
             ended_at: None,
             steps: Vec::new(),
         }
+    }
+
+    /// Recording date in the machine's local time zone, as `YYYY-MM-DD`.
+    pub fn recorded_date(&self) -> String {
+        self.started_at
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y-%m-%d")
+            .to_string()
     }
 
     pub fn save(&self, session_dir: &Path) -> io::Result<()> {
@@ -235,7 +250,7 @@ mod tests {
     use super::*;
 
     pub(crate) fn sample_session() -> Session {
-        let mut s = Session::new("Create change request", DateTime::UNIX_EPOCH);
+        let mut s = Session::new("Create change request", Timestamp::UNIX_EPOCH);
         s.steps.push(Step {
             at_ms: 1200,
             action: Action::Click {
@@ -276,6 +291,20 @@ mod tests {
         s.save(&dir).unwrap();
         assert_eq!(Session::load(&dir).unwrap(), s);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_sessions_written_with_chrono() {
+        // M1 sessions serialized timestamps with chrono; they must still load.
+        let json = r#"{"format_version":1,"title":"t","started_at":"2026-12-02T02:44:25.123456789Z","ended_at":null,"steps":[]}"#;
+        let s: Session = serde_json::from_str(json).unwrap();
+        assert_eq!(s.started_at.as_millisecond(), 1_796_179_465_123);
+    }
+
+    #[test]
+    fn local_stamp_shape() {
+        let s = local_stamp_now();
+        assert_eq!(s.len(), "20261202-142530-123".len(), "{s}");
     }
 
     #[test]

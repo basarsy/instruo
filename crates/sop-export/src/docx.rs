@@ -165,7 +165,7 @@ fn row(label: &str, value: &str) -> TableRow {
 }
 
 fn control_table(session: &Session, meta: &ExportOptions) -> Table {
-    let recorded = session.started_at.format("%Y-%m-%d").to_string();
+    let recorded = session.recorded_date();
     Table::new(vec![
         row("Document no.", &meta.doc_number),
         row("Revision", &meta.revision),
@@ -179,7 +179,7 @@ fn control_table(session: &Session, meta: &ExportOptions) -> Table {
 }
 
 fn revision_table(session: &Session, meta: &ExportOptions) -> Table {
-    let date = session.started_at.format("%Y-%m-%d").to_string();
+    let date = session.recorded_date();
     let rev = if meta.revision.is_empty() {
         "A"
     } else {

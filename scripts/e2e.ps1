@@ -1,8 +1,16 @@
-# End-to-end smoke test: run the recorder, drive a WinForms window with
-# synthetic input, then check what was recorded.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.exe -Out "$env:TEMP/sop-e2e/session"
+# End-to-end test of the capture path: runs `sop record`, drives a WinForms
+# window with synthetic mouse/keyboard input, then asserts on the recorded
+# session and the exports. Exits non-zero on any failure.
+#
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.exe [-Out <dir>]
 # Moves the mouse and clicks: do not touch the mouse while it runs.
-param([string]$Exe, [string]$Out)
+# Needs an interactive desktop (works on GitHub-hosted windows runners).
+param(
+    [Parameter(Mandatory)] [string]$Exe,
+    [string]$Out = (Join-Path $env:TEMP 'sop-e2e')
+)
+$ErrorActionPreference = 'Stop'
+$Exe = (Resolve-Path $Exe).Path
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
@@ -18,9 +26,19 @@ public static class Mouse {
 }
 '@
 
-if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+$failures = [System.Collections.Generic.List[string]]::new()
+function Check([bool]$cond, [string]$msg) {
+    if ($cond) { Write-Output "  ok   $msg" } else { Write-Output "  FAIL $msg"; $failures.Add($msg) }
+}
 
-$form = New-Object System.Windows.Forms.Form -Property @{ Text = 'Change Request - Test App'; Width = 520; Height = 360; StartPosition = 'Manual'; Left = 200; Top = 150; TopMost = $true }
+if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+New-Item -ItemType Directory -Force $Out | Out-Null
+$session = Join-Path $Out 'session'
+$log = Join-Path $Out 'recorder.log'
+
+# --- test window -----------------------------------------------------------
+$appTitle = 'Change Request - Test App'
+$form = New-Object System.Windows.Forms.Form -Property @{ Text = $appTitle; Width = 520; Height = 360; StartPosition = 'Manual'; Left = 200; Top = 150; TopMost = $true }
 $lbl  = New-Object System.Windows.Forms.Label   -Property @{ Text = 'Part number'; Left = 20; Top = 24; Width = 100 }
 $tb   = New-Object System.Windows.Forms.TextBox -Property @{ Left = 130; Top = 20; Width = 200; AccessibleName = 'Part number' }
 $pw   = New-Object System.Windows.Forms.TextBox -Property @{ Left = 130; Top = 60; Width = 200; UseSystemPasswordChar = $true; AccessibleName = 'Password' }
@@ -32,11 +50,13 @@ $btn.Add_Click({ $tb.Text = '' })   # like a "Send" button: clears the field on 
 $form.Controls.AddRange(@($lbl, $tb, $pw, $btn, $list, $chk))
 $form.Show()
 function Pump($ms) { $end = (Get-Date).AddMilliseconds($ms); while ((Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 } }
-function Center($c) { $p = $c.PointToScreen([System.Drawing.Point]::new([int]($c.Width / 2), [int]($c.Height / 2))); $p }
+function Center($c) { $c.PointToScreen([System.Drawing.Point]::new([int]($c.Width / 2), [int]($c.Height / 2))) }
 Pump 500
 
-$log = Join-Path (Split-Path $Out) 'recorder.log'
-$proc = Start-Process -FilePath $Exe -ArgumentList @('record', '--title', '"Submit a change request"', '--out', "`"$Out`"", '--duration', '40', '--max-clicks', '7') -PassThru -NoNewWindow -RedirectStandardError $log
+# --- record ----------------------------------------------------------------
+$proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
+    -ArgumentList @('record', '--title', '"Submit a change request"', '--out', "`"$session`"", '--duration', '60')
+$null = $proc.Handle   # keep a handle so ExitCode is available after exit
 Pump 2500
 
 $p = Center $tb;   [Mouse]::Click($p.X, $p.Y, $false); Pump 600
@@ -48,8 +68,57 @@ $r = $list.GetItemRectangle(1); $p = $list.PointToScreen([System.Drawing.Point]:
 [Mouse]::Click($p.X, $p.Y, $false); Pump 120; [Mouse]::Click($p.X, $p.Y, $false); Pump 800
 $p = $chk.PointToScreen([System.Drawing.Point]::new(8, [int]($chk.Height / 2))); [Mouse]::Click($p.X, $p.Y, $false); Pump 800
 $p = Center $btn;  [Mouse]::Click($p.X, $p.Y, $true); Pump 800
+[System.Windows.Forms.SendKeys]::SendWait("^+{F9}")   # stop hotkey (Ctrl+Shift+F9)
 
-if (-not $proc.WaitForExit(30000)) { $proc.Kill(); Write-Output 'RECORDER DID NOT EXIT' }
+$exited = $proc.WaitForExit(30000)
+if (-not $exited) { $proc.Kill() }
 $form.Close()
-Write-Output "exit code: $($proc.ExitCode)"
-Get-Content $log
+Write-Output '--- recorder output ---'; Get-Content $log; Write-Output '-----------------------'
+
+# --- assertions ------------------------------------------------------------
+Check $exited 'recorder stops on the Ctrl+Shift+F9 hotkey'
+if ($exited) { Check ($proc.ExitCode -eq 0) "recorder exit code is 0 (got $($proc.ExitCode))" }
+
+$json = Join-Path $session 'session.json'
+Check (Test-Path $json) 'session.json written'
+if (Test-Path $json) {
+    $raw = Get-Content $json -Raw
+    Check (-not $raw.Contains('s3cret')) 'password text is never stored'
+    $s = $raw | ConvertFrom-Json
+    # Ignore clicks that landed outside the test window (e.g. a person using
+    # the machine while the test runs); the sequence inside it must be exact.
+    $steps = @($s.steps | Where-Object { $_.window.title -eq $appTitle })
+    if ($steps.Count -ne $s.steps.Count) { Write-Output "  note ignored $($s.steps.Count - $steps.Count) step(s) outside the test window" }
+    $expected = @(
+        @('click',        'Part number'),
+        @('enter_text',   'Part number'),
+        @('click',        'Save'),
+        @('click',        'Password'),
+        @('double_click', 'Item B'),
+        @('click',        'Approved'),
+        @('click',        'Save')
+    )
+    Check ($steps.Count -eq $expected.Count) "$($expected.Count) steps recorded in the test window (got $($steps.Count))"
+    for ($i = 0; $i -lt [Math]::Min($steps.Count, $expected.Count); $i++) {
+        $st = $steps[$i]; $kind, $name = $expected[$i]
+        Check ($st.action.kind -eq $kind -and $st.element.name -eq $name) "step $($i + 1) is $kind on '$name' (got $($st.action.kind) on '$($st.element.name)')"
+    }
+    if ($steps.Count -ge 2) { Check ($steps[1].action.text -eq 'PN-1234') 'typed text survives a click that clears the field' }
+    if ($steps.Count -ge 7) { Check ($steps[6].action.button -eq 'right') 'last step is a right-click' }
+    $missing = @($s.steps | Where-Object { $_.screenshot -and -not (Test-Path (Join-Path $session $_.screenshot.file)) })
+    Check ($missing.Count -eq 0) 'every referenced screenshot exists'
+
+    # --- export --------------------------------------------------------------
+    $docx = Join-Path $Out 'export/procedure.docx'
+    & $Exe export $session --docx $docx --md (Join-Path $Out 'export/md') --doc-number WI-E2E-1 --revision A | Out-Null
+    Check ($LASTEXITCODE -eq 0) 'export succeeds'
+    Check ((Test-Path $docx) -and (Get-Item $docx).Length -gt 10KB) 'DOCX written with images'
+    Check (Test-Path (Join-Path $Out 'export/md/procedure.md')) 'Markdown written'
+}
+
+if ($failures.Count -gt 0) {
+    Write-Output "`n$($failures.Count) check(s) failed."
+    exit 1
+}
+Write-Output "`nAll e2e checks passed."
+exit 0
