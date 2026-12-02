@@ -41,6 +41,12 @@ impl Uia {
         // SAFETY: valid interface; POINT is passed by value.
         unsafe { self.automation.ElementFromPoint(POINT { x: pt.x, y: pt.y }) }.ok()
     }
+
+    /// Whether two references point at the same UI element.
+    pub fn same_element(&self, a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
+        // SAFETY: valid interface and elements.
+        unsafe { self.automation.CompareElements(a, b) }.is_ok_and(|r| r.as_bool())
+    }
 }
 
 pub fn describe(el: &IUIAutomationElement) -> ElementInfo {

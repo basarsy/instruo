@@ -1,14 +1,10 @@
-//! Low-level mouse + keyboard hooks and the stop hotkey, running on a
-//! dedicated thread with its own message loop (LL hooks only fire while the
-//! installing thread pumps messages).
-//!
-//! The keyboard hook only counts key presses. It never looks at which key
-//! was pressed, so typed text (passwords included) cannot leak through it.
+//! Low-level mouse hook + stop hotkey, running on a dedicated thread with
+//! its own message loop (WH_MOUSE_LL only fires while the installing thread
+//! pumps messages).
 
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -26,9 +22,8 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             CallNextHookEx, GetMessageW, HC_ACTION, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-            PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-            WH_MOUSE_LL, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT,
-            WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+            PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_HOTKEY,
+            WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
         },
     },
 };
@@ -39,8 +34,6 @@ pub enum HookEvent {
         button: MouseButton,
         pt: Point,
         at: Instant,
-        /// [`key_count`] when the button went down.
-        keys: u64,
     },
     StopHotkey,
 }
@@ -50,14 +43,6 @@ const HOTKEY_ID: i32 = 0x5050;
 /// The hook callback has no user-data pointer, so the sender lives in a
 /// static. Only one recording may be active per process.
 static SINK: Mutex<Option<Sender<HookEvent>>> = Mutex::new(None);
-
-/// Key presses seen while a hook was installed. Only differences matter.
-static KEY_COUNT: AtomicU64 = AtomicU64::new(0);
-
-/// Monotonic count of key presses, for "was anything typed since X?".
-pub fn key_count() -> u64 {
-    KEY_COUNT.load(Ordering::SeqCst)
-}
 
 fn emit(ev: HookEvent) {
     if let Ok(guard) = SINK.lock()
@@ -88,18 +73,8 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     y: info.pt.y,
                 },
                 at: Instant::now(),
-                keys: key_count(),
             });
         }
-    }
-    // SAFETY: plain pass-through to the next hook in the chain.
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
-}
-
-unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Keep this trivial: Windows silently removes LL hooks that respond slowly.
-    if code == HC_ACTION as i32 && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
-        KEY_COUNT.fetch_add(1, Ordering::SeqCst);
     }
     // SAFETY: plain pass-through to the next hook in the chain.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -201,15 +176,6 @@ fn hook_thread(tx: Sender<HookEvent>, ready: mpsc::SyncSender<Result<(u32, bool)
                 return;
             }
         };
-        let kb_hook =
-            match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(module.into()), 0) {
-                Ok(h) => h,
-                Err(e) => {
-                    let _ = UnhookWindowsHookEx(hook);
-                    let _ = ready.send(Err(anyhow!(e).context("installing keyboard hook")));
-                    return;
-                }
-            };
         let hotkey_registered = RegisterHotKey(
             None,
             HOTKEY_ID,
@@ -228,7 +194,6 @@ fn hook_thread(tx: Sender<HookEvent>, ready: mpsc::SyncSender<Result<(u32, bool)
         if hotkey_registered {
             let _ = UnregisterHotKey(None, HOTKEY_ID);
         }
-        let _ = UnhookWindowsHookEx(kb_hook);
         let _ = UnhookWindowsHookEx(hook);
     }
 }

@@ -34,6 +34,11 @@ use hook::{HookEvent, InputHook};
 
 /// How often the value of the active editable field is sampled while idle.
 const FIELD_POLL: Duration = Duration::from_millis(50);
+/// A click handled later than this after it happened may have given the
+/// user time to start typing, so the field value read then is not trusted
+/// as the field's original value. People rarely type within 150 ms of
+/// clicking; a warm recorder handles a click well within it.
+const LATE_READ: Duration = Duration::from_millis(150);
 /// Stored typed text is capped; comparisons use the full value.
 const MAX_STORED_TEXT: usize = 500;
 
@@ -187,7 +192,11 @@ pub fn record(
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
+    // Before the hook goes in and the clock starts: no click can be missed
+    // or delayed by it, and it does not eat into `--duration`.
     rec.warm_up();
+    rec.started = Instant::now();
+    rec.session.started_at = sop_core::Timestamp::now();
 
     let (tx, rx) = mpsc::channel();
     let hook = InputHook::start(tx)?;
@@ -218,20 +227,14 @@ pub fn record(
                     p.poll();
                 }
             }
-            Ok(HookEvent::ButtonDown {
-                button,
-                pt,
-                at,
-                keys,
-            }) => {
+            Ok(HookEvent::ButtonDown { button, pt, at }) => {
                 let root = screen::root_window_at(pt);
                 if let Some(w) = root
                     && (ignored.contains(&w) || screen::process_id(w) == own_pid)
                 {
                     continue;
                 }
-                let at_ms = at.saturating_duration_since(rec.started).as_millis() as u64;
-                rec.on_click(button, pt, at_ms, keys, root)?;
+                rec.on_click(button, pt, at, root)?;
                 presses += 1;
             }
         }
@@ -241,10 +244,10 @@ pub fn record(
 }
 
 impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
-    /// Pays the one-time setup cost of UIA lookups and screen capture before
-    /// recording starts, instead of on the user's first click. A cold first
-    /// click was seen taking long enough on CI runners for the user to have
-    /// typed into the field before we looked at it.
+    /// Pays the in-process setup cost of UIA lookups and screen capture
+    /// before recording starts, instead of on the user's first click. (The
+    /// per-app UIA connection is still made on the first click into each
+    /// app; [`LATE_READ`] covers that.)
     fn warm_up(&self) {
         let mut p = POINT::default();
         // SAFETY: writes to a local out-parameter.
@@ -263,20 +266,34 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         &mut self,
         button: sop_core::MouseButton,
         pt: Point,
-        at_ms: u64,
-        keys_at_click: u64,
+        at: Instant,
         root: Option<HWND>,
     ) -> Result<()> {
+        let at_ms = at.saturating_duration_since(self.started).as_millis() as u64;
         // The hook does not block the click, so the target app handles it in
         // parallel with us. Grab UIA + pixels immediately; most controls act
         // on button-up, which gives us a head start. The previous field's
         // value comes from idle polling, not a (possibly post-click) re-read.
         let element = self.uia.element_at(pt);
+        // The clicked field's value is read first, before the slower
+        // screenshot and property reads, so the user has had as little time
+        // as possible to type into it.
+        let first_read = element.as_ref().and_then(uia::editable_value);
+        let read_was_late = at.elapsed() > LATE_READ;
         let shot = self.screenshot(pt);
         let info = element.as_ref().map(uia::describe);
         let window = root.map(screen::window_info).unwrap_or_default();
 
-        if let Some(mut field) = self.pending.take()
+        let prev = self.pending.take();
+        // A repeat click on the field being tracked (e.g. a double-click to
+        // select a word) keeps its polled value as the trusted baseline.
+        let repeat_baseline = prev
+            .as_ref()
+            .zip(element.as_ref())
+            .filter(|(p, el)| self.uia.same_element(&p.element, el))
+            .map(|(p, _)| p.value.last_seen().to_owned());
+
+        if let Some(mut field) = prev
             && let Some(text) = field.change(false)
         {
             self.push(Step {
@@ -293,14 +310,15 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             && !info.is_password
             // Multi-line documents: values are whole documents, not inputs.
             && info.control != Some(ControlKind::Document)
-            && let Some(first_read) = uia::editable_value(el)
+            && let Some(first_read) = first_read
         {
-            // Compare the key count only after the read: a key pressed any
-            // time up to now may already be in `first_read`.
-            let typed_before_read = hook::key_count() != keys_at_click;
+            let value = match repeat_baseline {
+                Some(b) => FieldValue::with_baseline(b, first_read),
+                None => FieldValue::new(first_read, read_was_late),
+            };
             self.pending = Some(PendingField {
                 element: el.clone(),
-                value: FieldValue::new(first_read, typed_before_read),
+                value,
                 info: info.clone(),
                 window: window.clone(),
             });
