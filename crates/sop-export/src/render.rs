@@ -35,8 +35,9 @@ impl Default for RenderOptions {
     }
 }
 
-/// Returns `None` if the step has no screenshot. `mask` is applied to the
-/// full screenshot first, so nothing it covers survives cropping or scaling.
+/// Returns `None` if the step has no screenshot, or if its file is missing
+/// (see [`crate::missing_screenshots`]). `mask` is applied to the full
+/// screenshot first, so nothing it covers survives cropping or scaling.
 pub fn render_step(
     session_dir: &Path,
     step: &Step,
@@ -48,9 +49,6 @@ pub fn render_step(
     };
     let path = session_dir.join(&shot.file);
     if !path.exists() {
-        // A recording that crashed can reference a screenshot that was still
-        // queued for writing; export the step without an image.
-        eprintln!("warning: missing screenshot {}", path.display());
         return Ok(None);
     }
     let mut img = image::open(&path)

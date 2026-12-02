@@ -4,9 +4,67 @@ pub mod docx;
 pub mod markdown;
 pub mod render;
 
+use std::path::{Path, PathBuf};
+
 pub use docx::write_docx;
 pub use markdown::write_markdown;
 pub use render::RenderOptions;
+use sop_core::Session;
+
+/// Screenshots referenced by `session` that are not on disk, each listed
+/// once. A recording that crashed can reference a screenshot that was still
+/// queued for writing; exporters show those steps without an image, and
+/// callers decide how to report it.
+pub fn missing_screenshots(session_dir: &Path, session: &Session) -> Vec<PathBuf> {
+    let mut missing: Vec<PathBuf> = Vec::new();
+    for shot in session.steps.iter().filter_map(|s| s.screenshot.as_ref()) {
+        let path = session_dir.join(&shot.file);
+        if !missing.contains(&path) && !path.exists() {
+            missing.push(path);
+        }
+    }
+    missing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sop_core::{Action, MouseButton, Point, Screenshot, Step, Timestamp, WindowInfo};
+
+    fn step(file: Option<&str>) -> Step {
+        Step {
+            at_ms: 0,
+            action: Action::Click {
+                button: MouseButton::Left,
+            },
+            point: None,
+            element: None,
+            window: WindowInfo::default(),
+            screenshot: file.map(|f| Screenshot {
+                file: f.into(),
+                origin: Point::default(),
+                width: 1,
+                height: 1,
+            }),
+        }
+    }
+
+    #[test]
+    fn missing_screenshots_are_listed_once() {
+        let dir = std::env::temp_dir().join(format!("sop-export-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("here.png"), b"").unwrap();
+        let mut s = Session::new("t", Timestamp::UNIX_EPOCH);
+        s.steps = vec![
+            step(Some("here.png")),
+            step(Some("gone.png")),
+            step(Some("gone.png")),
+            step(None),
+        ];
+        assert_eq!(missing_screenshots(&dir, &s), vec![dir.join("gone.png")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
 
 /// Export settings. Empty document-control fields are rendered as
 /// placeholders for the author to complete.

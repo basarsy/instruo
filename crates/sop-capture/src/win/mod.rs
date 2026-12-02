@@ -157,6 +157,8 @@ struct Recorder<'a, F> {
     started: Instant,
     shot_seq: u32,
     pending: Option<PendingField>,
+    /// The last per-click save failed; warn again only after a recovery.
+    save_failing: bool,
 }
 
 pub fn record(
@@ -190,6 +192,7 @@ pub fn record(
         started: Instant::now(),
         shot_seq: 0,
         pending: None,
+        save_failing: false,
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
@@ -235,7 +238,7 @@ pub fn record(
                 {
                     continue;
                 }
-                rec.on_click(button, pt, at, root)?;
+                rec.on_click(button, pt, at, root);
                 presses += 1;
             }
         }
@@ -269,7 +272,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         pt: Point,
         at: Instant,
         root: Option<HWND>,
-    ) -> Result<()> {
+    ) {
         let at_ms = at.saturating_duration_since(self.started).as_millis() as u64;
         // The hook does not block the click, so the target app handles it in
         // parallel with us. Grab UIA + pixels immediately; most controls act
@@ -334,9 +337,25 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             screenshot: shot,
         });
         // Persist after every click so a crash or kill loses at most one step.
-        self.session
-            .save(&self.opts.session_dir)
-            .context("saving session")
+        // A failed save (disk full, antivirus lock) must not end the
+        // recording: the steps are still in memory, and the final save in
+        // `finish` reports a persistent failure as an error.
+        match self.session.save(&self.opts.session_dir) {
+            Ok(()) if self.save_failing => {
+                self.save_failing = false;
+                (self.on_event)(RecorderEvent::Warning(
+                    "saving the session works again".into(),
+                ));
+            }
+            Ok(()) => {}
+            Err(e) if !self.save_failing => {
+                self.save_failing = true;
+                (self.on_event)(RecorderEvent::Warning(format!(
+                    "could not save the session ({e}); still recording, will retry on the next click"
+                )));
+            }
+            Err(_) => {}
+        }
     }
 
     fn screenshot(&mut self, pt: Point) -> Option<Screenshot> {

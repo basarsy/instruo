@@ -280,6 +280,12 @@ fn export(
     if session.steps.is_empty() {
         bail!("session has no steps");
     }
+    for path in sop_export::missing_screenshots(session_dir, &session) {
+        eprintln!(
+            "warning: missing screenshot {}; that step is exported without an image",
+            path.display()
+        );
+    }
     let session = redact.apply(session_dir, &session)?;
     let docx = match (&docx, &md) {
         (None, None) => Some(session_dir.join("procedure.docx")),
