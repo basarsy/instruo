@@ -1,5 +1,5 @@
 # End-to-end test of the capture path: runs `sop record`, drives a WinForms
-# window with synthetic mouse/keyboard input, then asserts on the recorded
+# window with synthetic mouse clicks and typed text, then asserts on the recorded
 # session and the exports. Exits non-zero on any failure.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.exe [-Out <dir>]
@@ -22,6 +22,16 @@ public static class Mouse {
     SetCursorPos(x, y);
     mouse_event(right ? 0x0008u : 0x0002u, 0, 0, 0, UIntPtr.Zero);
     mouse_event(right ? 0x0010u : 0x0004u, 0, 0, 0, UIntPtr.Zero);
+  }
+}
+// Types straight into a control. SendKeys goes to the foreground window,
+// which on CI runners is intermittently not the test window, so the text
+// never arrived. The recorder reads field values through UI Automation and
+// has no keyboard hook, so how the characters get there does not matter.
+public static class Keys {
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  public static void Type(IntPtr h, string s) {
+    foreach (char c in s) SendMessage(h, 0x0102 /* WM_CHAR */, (IntPtr)c, IntPtr.Zero);
   }
 }
 '@
@@ -77,10 +87,12 @@ if (-not $ready) { throw "recorder did not become ready; log:`n$(Get-Content $lo
 Pump 1500   # let the test window settle before driving it
 
 $p = Center $tb;   [Mouse]::Click($p.X, $p.Y, $false); Pump 600
-[System.Windows.Forms.SendKeys]::SendWait('PN-1234'); Pump 400
+[Keys]::Type($tb.Handle, 'PN-1234'); Pump 400
+$typedPart = $tb.Text   # harness self-check: did the text reach the field?
 $p = Center $btn;  [Mouse]::Click($p.X, $p.Y, $false); Pump 800
 $p = Center $pw;   [Mouse]::Click($p.X, $p.Y, $false); Pump 600
-[System.Windows.Forms.SendKeys]::SendWait('s3cret!'); Pump 400
+[Keys]::Type($pw.Handle, 's3cret!'); Pump 400
+$typedPw = $pw.Text
 $r = $list.GetItemRectangle(1); $p = $list.PointToScreen([System.Drawing.Point]::new($r.X + 30, $r.Y + [int]($r.Height / 2)))
 [Mouse]::Click($p.X, $p.Y, $false); Pump 120; [Mouse]::Click($p.X, $p.Y, $false); Pump 800
 $p = $chk.PointToScreen([System.Drawing.Point]::new(8, [int]($chk.Height / 2))); [Mouse]::Click($p.X, $p.Y, $false); Pump 800
@@ -93,6 +105,10 @@ $form.Close()
 Write-Output '--- recorder output ---'; Get-Content $log; Write-Output '-----------------------'
 
 # --- assertions ------------------------------------------------------------
+# Harness checks first: if input never reached the app, the recorder checks
+# below would blame the recorder for it.
+Check ($typedPart -eq 'PN-1234') "harness: typed text reached the Part number field (got '$typedPart')"
+Check ($typedPw -eq 's3cret!') 'harness: typed text reached the Password field'
 Check $exited 'recorder stops on the Ctrl+Shift+F9 hotkey'
 if ($exited) { Check ($proc.ExitCode -eq 0) "recorder exit code is 0 (got $($proc.ExitCode))" }
 
