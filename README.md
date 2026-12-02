@@ -1,0 +1,111 @@
+# sop-recorder
+
+Do a task on your computer once and get a step-by-step work instruction
+(SOP) with annotated screenshots.
+
+```
+sop record --title "Submit a change request"     # do the task, then Ctrl+Shift+F9
+sop export <session-dir> --doc-number WI-QA-0042 --revision A --author "J. Doe"
+```
+
+Example output for one step:
+
+> **Step 4**
+> Click the **Save** button.
+> *(screenshot cropped to the window, with the Save button outlined in red)*
+
+## Status
+
+Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
+
+## Principles
+
+- **Local only.** Sessions are written to `%LOCALAPPDATA%\sop-recorder\sessions\`.
+  Nothing is uploaded. AI rewording, if it is ever added, will be optional
+  and pluggable (a local model or an endpoint the user configures).
+- **No keyboard hook.** Only mouse clicks are hooked. Typed text is
+  recovered by re-reading the value of the last clicked field through UI
+  Automation when the user moves on. Password fields are never read, and
+  stored values are capped at 500 characters.
+- **Accurate text without AI.** UI Automation supplies the control type and
+  label, so templates produce precise sentences such as "Click the **Save**
+  button" or "Type **"PN-1234"** into the **Part number** field."
+- **Fits controlled documents.** The Word export includes a
+  document-control block (number, revision, author, reviewer, approver,
+  effective date), Purpose/Scope/Prerequisites placeholders, the procedure,
+  and a revision history.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `sop record [--title T] [--out DIR] [--duration SECS] [--max-clicks N]` | Record until Ctrl+Shift+F9, Ctrl+C, or a limit |
+| `sop export <session> [--docx FILE] [--md DIR] [--doc-number] [--revision] [--author] [--full-screen]` | Export (defaults to `<session>/procedure.docx`) |
+| `sop show <session>` | Print the recorded steps |
+
+## Architecture
+
+```
+crates/
+  sop-core     session model (session.json), click normalization, step text templates   (platform-independent)
+  sop-capture  Windows recorder: WH_MOUSE_LL hook thread -> channel -> worker (UIA + GDI screenshot)
+  sop-export   cropping/highlighting, DOCX (docx-rs) and Markdown writers
+apps/
+  sop-cli      `sop` binary
+```
+
+Capture pipeline, per click:
+
+1. The **hook thread** (which runs a message loop, required for `WH_MOUSE_LL`) only
+   timestamps the button-down event and sends it over a channel. Doing more work
+   there would stall input for the whole system. The thread also owns the
+   `RegisterHotKey` stop hotkey.
+2. The **worker** (COM MTA) works through each click:
+   - queries `ElementFromPoint` for the clicked element's name, type and bounds;
+   - captures the monitor with GDI;
+   - gets the top-level window's title, process and DWM frame bounds.
+
+   The hook does not hold the click back, so the target app handles it at the
+   same time. Capture is fast and happens on button-down, while most controls
+   act on button-up. Clicks that act on button-down (for example, opening a
+   menu) can occasionally show the resulting state.
+3. **Typed text.** The value of the last clicked editable field is sampled
+   every 50 ms while idle. The next click then records the final value, even
+   when that click clears the field (for example, a "Send" button).
+4. A **writer thread** encodes and saves the PNGs, so encoding never delays
+   the next click.
+5. On stop, click pairs within the system double-click time are merged, and
+   unused screenshots are deleted.
+
+The process is per-monitor-v2 DPI aware, so hook coordinates, UI Automation
+rectangles and screenshots share one physical pixel space.
+
+## Building
+
+Requirements: Rust (stable) and the MSVC build tools (the "Desktop development with C++" workload).
+
+```
+cargo build --release
+cargo test --workspace
+```
+
+## Known limitations (M1)
+
+- Text typed into a field and then left with Tab instead of a click is
+  recorded at the next click; fields reached only by keyboard are not
+  recorded.
+- Apps without UI Automation support (Citrix/RDP sessions, some legacy or
+  custom-drawn UIs) produce location-only steps. An OCR fallback is planned.
+- Screenshots are not redacted yet; review them before sharing a document.
+- Live progress output shows raw clicks. Double-clicks are merged when the
+  session is saved.
+
+## Roadmap
+
+1. Redaction: on-device Windows OCR plus configurable patterns, and
+   excluded windows.
+2. Desktop editor (Tauri): reorder, edit and re-crop steps, then export.
+3. Optional AI pass to polish wording and draft Purpose/Scope (local model
+   or a configured endpoint).
+4. Voice narration with local Whisper.
+5. Re-record and diff to produce a new revision when the UI changes.
