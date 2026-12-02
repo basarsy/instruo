@@ -1,3 +1,4 @@
+mod field;
 mod hook;
 mod screen;
 mod uia;
@@ -17,16 +18,18 @@ use sop_core::{
     normalize::{NormalizeOptions, normalize},
 };
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, POINT},
     System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
     UI::{
         Accessibility::IUIAutomationElement,
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::GetDoubleClickTime,
+        WindowsAndMessaging::GetCursorPos,
     },
 };
 
 use crate::{RecordOptions, RecorderEvent, StopFlag};
+use field::FieldValue;
 use hook::{HookEvent, InputHook};
 
 /// How often the value of the active editable field is sampled while idle.
@@ -66,8 +69,7 @@ impl Drop for ComGuard {
 /// field (e.g. a "Send" button) before we get to read it.
 struct PendingField {
     element: IUIAutomationElement,
-    initial: String,
-    last_seen: String,
+    value: FieldValue,
     info: ElementInfo,
     window: WindowInfo,
 }
@@ -75,7 +77,7 @@ struct PendingField {
 impl PendingField {
     fn poll(&mut self) {
         if let Some(v) = uia::editable_value(&self.element) {
-            self.last_seen = v;
+            self.value.observe(v);
         }
     }
 
@@ -85,8 +87,9 @@ impl PendingField {
         if fresh {
             self.poll();
         }
-        (self.last_seen != self.initial)
-            .then(|| self.last_seen.chars().take(MAX_STORED_TEXT).collect())
+        self.value
+            .change()
+            .map(|v| v.chars().take(MAX_STORED_TEXT).collect())
     }
 }
 
@@ -184,6 +187,7 @@ pub fn record(
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
+    rec.warm_up();
 
     let (tx, rx) = mpsc::channel();
     let hook = InputHook::start(tx)?;
@@ -214,7 +218,12 @@ pub fn record(
                     p.poll();
                 }
             }
-            Ok(HookEvent::ButtonDown { button, pt, at }) => {
+            Ok(HookEvent::ButtonDown {
+                button,
+                pt,
+                at,
+                keys,
+            }) => {
                 let root = screen::root_window_at(pt);
                 if let Some(w) = root
                     && (ignored.contains(&w) || screen::process_id(w) == own_pid)
@@ -222,7 +231,7 @@ pub fn record(
                     continue;
                 }
                 let at_ms = at.saturating_duration_since(rec.started).as_millis() as u64;
-                rec.on_click(button, pt, at_ms, root)?;
+                rec.on_click(button, pt, at_ms, keys, root)?;
                 presses += 1;
             }
         }
@@ -232,11 +241,30 @@ pub fn record(
 }
 
 impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
+    /// Pays the one-time setup cost of UIA lookups and screen capture before
+    /// recording starts, instead of on the user's first click. A cold first
+    /// click was seen taking long enough on CI runners for the user to have
+    /// typed into the field before we looked at it.
+    fn warm_up(&self) {
+        let mut p = POINT::default();
+        // SAFETY: writes to a local out-parameter.
+        if unsafe { GetCursorPos(&mut p) }.is_err() {
+            return;
+        }
+        let pt = Point { x: p.x, y: p.y };
+        if let Some(el) = self.uia.element_at(pt) {
+            let _ = uia::describe(&el);
+            let _ = uia::editable_value(&el);
+        }
+        let _ = screen::capture_monitor_at(pt);
+    }
+
     fn on_click(
         &mut self,
         button: sop_core::MouseButton,
         pt: Point,
         at_ms: u64,
+        keys_at_click: u64,
         root: Option<HWND>,
     ) -> Result<()> {
         // The hook does not block the click, so the target app handles it in
@@ -265,12 +293,14 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             && !info.is_password
             // Multi-line documents: values are whole documents, not inputs.
             && info.control != Some(ControlKind::Document)
-            && let Some(initial) = uia::editable_value(el)
+            && let Some(first_read) = uia::editable_value(el)
         {
+            // Compare the key count only after the read: a key pressed any
+            // time up to now may already be in `first_read`.
+            let typed_before_read = hook::key_count() != keys_at_click;
             self.pending = Some(PendingField {
                 element: el.clone(),
-                last_seen: initial.clone(),
-                initial,
+                value: FieldValue::new(first_read, typed_before_read),
                 info: info.clone(),
                 window: window.clone(),
             });
