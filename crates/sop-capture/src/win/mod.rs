@@ -365,6 +365,13 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             _ => self.sampler.clear(),
         }
 
+        // TEMP repro: slow first click after the field read (CI only).
+        if self.session.steps.is_empty()
+            && let Ok(ms) = std::env::var("SOP_TMP_DELAY_AFTER_READ_MS")
+        {
+            thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+        }
+
         let shot = self.screenshot(pt);
         timing.mark("screenshot");
         let info = element.as_ref().map(uia::describe);
