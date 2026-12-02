@@ -1,0 +1,75 @@
+# cargo-deny policy. Run locally with: cargo deny check
+# https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# The tool ships on Windows; Linux is checked so the portable crates stay clean.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+all-features = false
+
+[advisories]
+# Vulnerabilities and unsound crates fail the build. Unmaintained crates are
+# flagged only when they are direct dependencies of the workspace.
+unmaintained = "workspace"
+yanked = "deny"
+# Every ignore needs a reason and gets revisited when its blocker clears.
+ignore = [
+    # zip 8.x, pulled in by docx-rs 0.4.22 (latest; pins zip ^8.6). All of
+    # these are in zip's READ/EXTRACT paths (extract, symlinks, AES, legacy
+    # decompressors). sop-recorder only WRITES .docx archives and never opens
+    # untrusted zips, so none are reachable. Remove when docx-rs moves to a
+    # patched zip.
+    { id = "RUSTSEC-2026-0367", reason = "zip extract only; we only write archives" },
+    { id = "RUSTSEC-2026-0368", reason = "zip extract only; we only write archives" },
+    { id = "RUSTSEC-2026-0369", reason = "zip extract only; we only write archives" },
+    { id = "RUSTSEC-2026-0429", reason = "zip extract only; we only write archives" },
+    { id = "RUSTSEC-2026-0545", reason = "zip AES read only; we only write archives" },
+    { id = "RUSTSEC-2026-0546", reason = "zip extract only; we only write archives" },
+    { id = "RUSTSEC-2026-0547", reason = "zip legacy decoders only; we only write archives" },
+    { id = "RUSTSEC-2026-0548", reason = "zip stream reader only; we only write archives" },
+]
+
+[licenses]
+# Permissive licenses only, so the binary can be redistributed inside a
+# company without copyleft obligations.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "0BSD",
+    "Unicode-3.0",
+    "Unlicense",
+]
+confidence-threshold = 0.9
+exceptions = []
+
+[licenses.private]
+# Workspace crates are `publish = false` and not yet licensed.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+# Privacy guarantee: the recorder must not be able to send data anywhere.
+# Adding any of these is a product decision (e.g. an opt-in AI endpoint) and
+# must be done by editing this list in a reviewed PR.
+deny = [
+    { name = "reqwest", reason = "no network access by design" },
+    { name = "ureq", reason = "no network access by design" },
+    { name = "hyper", reason = "no network access by design" },
+    { name = "curl", reason = "no network access by design" },
+    { name = "isahc", reason = "no network access by design" },
+    { name = "attohttpc", reason = "no network access by design" },
+    { name = "native-tls", reason = "no network access by design" },
+    { name = "openssl", reason = "no network access by design" },
+    { name = "rustls", reason = "no network access by design" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

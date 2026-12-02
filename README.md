@@ -89,6 +89,36 @@ cargo build --release
 cargo test --workspace
 ```
 
+## CI gates
+
+Every PR must pass the single required check **CI OK**, which depends on:
+
+| Gate | What it enforces |
+|---|---|
+| Format & unused deps | `cargo fmt --check`, `cargo machete` |
+| Clippy & docs (Windows) | clippy and rustdoc with warnings denied |
+| Tests (Windows) | `cargo test --workspace` |
+| Portable crates (Linux) | `sop-core`/`sop-export` stay platform-independent; whole workspace compiles |
+| End-to-end capture (Windows) | `scripts/e2e.ps1` records a scripted session on a real desktop and checks the steps, password redaction and exports |
+| Licenses, advisories & bans | `cargo deny check`: permissive licenses only, RustSec advisories, crates.io only, and **no HTTP/TLS client crates** (the recorder must not be able to send data anywhere) |
+| Commit authorship & attribution | `scripts/check-commits.sh`: commits authored and committed by the owner, no AI attribution or co-author trailers |
+
+Also included:
+- The toolchain is pinned in `rust-toolchain.toml`.
+- Actions are pinned to commit SHAs and updated by Dependabot.
+- A daily workflow re-checks advisories.
+- Every push to `main` builds a release `sop.exe` artifact.
+
+Run the gates locally:
+
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny check            # cargo install --locked cargo-deny
+powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.exe   # hands off the mouse
+```
+
 ## Known limitations (M1)
 
 - Text typed into a field and then left with Tab instead of a click is

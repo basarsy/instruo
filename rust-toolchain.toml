@@ -1,0 +1,6 @@
+# Pinned so CI results are reproducible: a new stable release (and its new
+# clippy lints) can't break main on its own. Bump deliberately in a PR.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
