@@ -55,10 +55,12 @@ $form.Show()
 function Pump($ms) { $end = (Get-Date).AddMilliseconds($ms); while ((Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 } }
 function Center($c) { $c.PointToScreen([System.Drawing.Point]::new([int]($c.Width / 2), [int]($c.Height / 2))) }
 Pump 500
-# Screen point in the middle of the email address, for the OCR check.
+# Screen box around the email address's glyphs (inset to stay clear of
+# measuring padding), for the OCR check.
 $x0 = [System.Windows.Forms.TextRenderer]::MeasureText($mailPrefix, $mail.Font).Width
-$w = [System.Windows.Forms.TextRenderer]::MeasureText($mailText, $mail.Font).Width
-$mailPoint = $mail.PointToScreen([System.Drawing.Point]::new($x0 + [int]($w / 2), [int]($mail.Height / 2)))
+$sz = [System.Windows.Forms.TextRenderer]::MeasureText($mailText, $mail.Font)
+$tl = $mail.PointToScreen([System.Drawing.Point]::new($x0 + 4, 3))
+$mailBox = [System.Drawing.Rectangle]::new($tl.X, $tl.Y, $sz.Width - 8, $sz.Height - 6)
 
 # --- record ----------------------------------------------------------------
 $proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
@@ -131,21 +133,33 @@ if (Test-Path $json) {
     Check (Test-Path (Join-Path $Out 'export/md/procedure.md')) 'Markdown written'
 
     # The email label is never clicked or typed: only OCR can find it.
+    # Black text on a light background is partly dark anyway, so the box
+    # must be almost entirely black, and an export without OCR is the
+    # control that it is not.
+    function DarkShare($dir) {
+        $img = Join-Path $dir 'images/step-001.png'
+        if (-not (Test-Path $img)) { return -1 }
+        $screen = [System.Windows.Forms.Screen]::FromRectangle($mailBox).Bounds
+        $bmp = [System.Drawing.Bitmap]::new($img)
+        $k = $bmp.Width / $screen.Width
+        $dark = 0; $all = 0
+        for ($y = $mailBox.Top; $y -lt $mailBox.Bottom; $y++) {
+            for ($x = $mailBox.Left; $x -lt $mailBox.Right; $x++) {
+                $c = $bmp.GetPixel([int](($x - $screen.X) * $k), [int](($y - $screen.Y) * $k))
+                $all++; if ($c.R -lt 40 -and $c.G -lt 40 -and $c.B -lt 40) { $dark++ }
+            }
+        }
+        $bmp.Dispose()
+        return $dark / [Math]::Max($all, 1)
+    }
     $ocrDir = Join-Path $Out 'export/ocr'
     & $Exe export $session --md $ocrDir --full-screen | Out-Null
     Check ($LASTEXITCODE -eq 0) 'export with OCR succeeds'
-    $img = Join-Path $ocrDir 'images/step-001.png'
-    if (Test-Path $img) {
-        $p = $mailPoint
-        $screen = [System.Windows.Forms.Screen]::FromPoint($p).Bounds
-        $bmp = [System.Drawing.Bitmap]::new($img)
-        $scale = $bmp.Width / $screen.Width
-        $px = $bmp.GetPixel([int](($p.X - $screen.X) * $scale), [int](($p.Y - $screen.Y) * $scale))
-        $bmp.Dispose()
-        Check ($px.R -lt 40 -and $px.G -lt 40 -and $px.B -lt 40) "on-screen email address is blacked out (pixel $($px.R),$($px.G),$($px.B))"
-    } else {
-        Check $false 'OCR export wrote the first screenshot'
-    }
+    $plainDir = Join-Path $Out 'export/no-ocr'
+    & $Exe export $session --md $plainDir --full-screen --no-ocr | Out-Null
+    $masked = DarkShare $ocrDir; $plain = DarkShare $plainDir
+    Check ($masked -ge 0.8) ("on-screen email address is blacked out ({0:P0} of its box is black)" -f $masked)
+    Check ($plain -ge 0 -and $plain -lt 0.5) ("without OCR it stays readable ({0:P0} black; control)" -f $plain)
 }
 
 if ($failures.Count -gt 0) {

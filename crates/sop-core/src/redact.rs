@@ -60,10 +60,12 @@ impl Pattern {
         })
     }
 
-    fn matches(&self, text: &str) -> Vec<Range<usize>> {
+    /// `validate = false` skips checksums (see [`Redactor::sensitive_words`]).
+    fn matches(&self, text: &str, validate: bool) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         for m in self.re.find_iter(text).filter(|m| !m.is_empty()) {
             match &self.validate {
+                _ if !validate => out.push(m.range()),
                 None => out.push(m.range()),
                 Some(v) if (v.check)(m.as_str()) => out.push(m.range()),
                 Some(v) => out.extend(
@@ -133,8 +135,15 @@ impl Redactor {
 
     /// Byte ranges of all sensitive substrings, sorted and merged.
     pub fn find(&self, text: &str) -> Vec<Range<usize>> {
-        let mut hits: Vec<Range<usize>> =
-            self.patterns.iter().flat_map(|p| p.matches(text)).collect();
+        self.find_with(text, true)
+    }
+
+    fn find_with(&self, text: &str, validate: bool) -> Vec<Range<usize>> {
+        let mut hits: Vec<Range<usize>> = self
+            .patterns
+            .iter()
+            .flat_map(|p| p.matches(text, validate))
+            .collect();
         hits.sort_by_key(|r| r.start);
         let mut merged: Vec<Range<usize>> = Vec::with_capacity(hits.len());
         for r in hits {
@@ -165,6 +174,10 @@ impl Redactor {
     /// number OCR splits into four groups), and with nearly touching words
     /// joined directly (an email address OCR splits at a dot). Extra
     /// matches only over-mask.
+    ///
+    /// Checksums are not applied: OCR routinely misreads a digit, which
+    /// would fail the check and leave a real card number legible. In a
+    /// screenshot a masked order number is only cosmetic.
     pub fn sensitive_words(&self, lines: &[Vec<OcrWord>]) -> Vec<Rect> {
         let mut out = Vec::new();
         for line in lines {
@@ -179,7 +192,7 @@ impl Redactor {
                     text.push_str(&w.text);
                     spans.push(start..text.len());
                 }
-                let hits = self.find(&text);
+                let hits = self.find_with(&text, false);
                 for (w, span) in line.iter().zip(&spans) {
                     if hits
                         .iter()
@@ -624,6 +637,21 @@ mod tests {
         let rects = r().sensitive_words(&[line]);
         assert_eq!(cells(&rects).len(), 2);
         assert!(rects.iter().all(|r| r.left >= 100), "label is not masked");
+    }
+
+    #[test]
+    fn ocr_misread_card_number_is_still_masked() {
+        // Last digit misread: the Luhn check fails, the pixels still leak.
+        let line = words(0, &["Card", "4111", "1111", "1111", "1112"]);
+        assert_eq!(
+            cells(&r().sensitive_words(&[line])),
+            [(0, 1), (0, 2), (0, 3), (0, 4)]
+        );
+        // The text path keeps the checksum, so order numbers stay readable.
+        assert_eq!(
+            r().redact_text("4111 1111 1111 1112"),
+            "4111 1111 1111 1112"
+        );
     }
 
     #[test]

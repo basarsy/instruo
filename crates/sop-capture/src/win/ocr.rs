@@ -13,8 +13,11 @@ use windows::{
     Storage::Streams::DataWriter,
 };
 
-/// Images are enlarged by up to this factor before recognition.
+/// Images are enlarged by up to this factor before recognition...
 const UPSCALE: f64 = 2.0;
+/// ...but not beyond this many pixels on the long side (1080p gets 2x,
+/// 1440p about 1.6x, 4K stays at 1x).
+const UPSCALE_TO: f64 = 4096.0;
 
 pub struct Ocr {
     engine: OcrEngine,
@@ -50,9 +53,14 @@ impl Ocr {
             return Ok(Vec::new());
         }
         // Small UI text (8-9 pt at 100% scaling) is missed at native size,
-        // so upscale when the engine's size limit allows; shrink only if the
-        // image exceeds it (screens that big run at high DPI scaling).
-        let scale = (f64::from(self.max_dim) / f64::from(w.max(h))).min(UPSCALE);
+        // so small screens are upscaled. Large screens run at high DPI
+        // scaling, where text is already big enough, and upscaling them
+        // would cost too much memory; they are shrunk only past the
+        // engine's limit.
+        let long = f64::from(w.max(h));
+        let scale = (UPSCALE_TO / long)
+            .clamp(1.0, UPSCALE)
+            .min(f64::from(self.max_dim) / long);
         let resized;
         let src = if scale == 1.0 {
             img
