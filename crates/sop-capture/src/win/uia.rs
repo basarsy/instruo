@@ -86,6 +86,13 @@ pub fn describe(el: &IUIAutomationElement) -> ElementInfo {
     }
 }
 
+/// Whether `el` is a document (a whole file, e.g. an editor pane), checked
+/// with a single property read.
+pub fn is_document(el: &IUIAutomationElement) -> bool {
+    // SAFETY: getter on a valid element.
+    unsafe { el.CurrentControlType() }.is_ok_and(|id| id == UIA_DocumentControlTypeId)
+}
+
 /// Current value of an editable, non-password field; `None` for anything
 /// else. Used to infer typed text without a keyboard hook.
 pub fn editable_value(el: &IUIAutomationElement) -> Option<String> {

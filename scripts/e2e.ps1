@@ -73,8 +73,13 @@ $tl = $mail.PointToScreen([System.Drawing.Point]::new($x0 + 4, 3))
 $mailBox = [System.Drawing.Rectangle]::new($tl.X, $tl.Y, $sz.Width - 8, $sz.Height - 6)
 
 # --- record ----------------------------------------------------------------
+# Per-click timings in recorder.log, for diagnosing slow clicks; set only
+# while starting the recorder so it does not leak into the caller's shell.
+$env:SOP_TRACE_TIMING = '1'
+try {
 $proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
     -ArgumentList @('record', '--title', '"Submit a change request"', '--out', "`"$session`"", '--duration', '60')
+} finally { Remove-Item Env:SOP_TRACE_TIMING -ErrorAction SilentlyContinue }
 $null = $proc.Handle   # keep a handle so ExitCode is available after exit
 # Clicks are only hooked once the recorder says it is ready.
 $ready = $false

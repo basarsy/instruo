@@ -5,6 +5,7 @@
 use std::{
     sync::{
         Mutex,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -34,8 +35,20 @@ pub enum HookEvent {
         button: MouseButton,
         pt: Point,
         at: Instant,
+        /// This press's [`clicks`] number.
+        seq: u64,
     },
     StopHotkey,
+}
+
+/// Mouse button presses seen by the hook so far.
+static CLICKS: AtomicU64 = AtomicU64::new(0);
+
+/// Number of the latest mouse button press. Low-level hooks run before the
+/// press is delivered to any app, so anything read while this number is
+/// unchanged was read before the app reacted to the next press.
+pub fn clicks() -> u64 {
+    CLICKS.load(Ordering::SeqCst)
 }
 
 const HOTKEY_ID: i32 = 0x5050;
@@ -66,7 +79,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
             // Injected events are deliberately NOT filtered: they are what
             // automated tests and accessibility tools produce.
+            let seq = CLICKS.fetch_add(1, Ordering::SeqCst) + 1;
             emit(HookEvent::ButtonDown {
+                seq,
                 button,
                 pt: Point {
                     x: info.pt.x,

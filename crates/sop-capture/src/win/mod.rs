@@ -1,6 +1,7 @@
 mod field;
 mod hook;
 pub mod ocr;
+mod sampler;
 mod screen;
 mod uia;
 
@@ -32,9 +33,10 @@ use windows::Win32::{
 use crate::{RecordOptions, RecorderEvent, StopFlag};
 use field::FieldValue;
 use hook::{HookEvent, InputHook};
+use sampler::FieldSampler;
 
-/// How often the value of the active editable field is sampled while idle.
-const FIELD_POLL: Duration = Duration::from_millis(50);
+/// How often the idle worker checks the stop conditions.
+const TICK: Duration = Duration::from_millis(50);
 /// A click handled later than this after it happened may have given the
 /// user time to start typing, so the field value read then is not trusted
 /// as the field's original value. People rarely type within 150 ms of
@@ -73,9 +75,9 @@ impl Drop for ComGuard {
     }
 }
 
-/// The editable field the user last clicked. Its value is sampled while the
-/// recorder is idle, so text survives even when the *next* click clears the
-/// field (e.g. a "Send" button) before we get to read it.
+/// The editable field the user last clicked. Its value is sampled on a
+/// separate thread ([`FieldSampler`]), so text survives even when the *next*
+/// click clears the field (e.g. a "Send" button) before we get to read it.
 struct PendingField {
     element: IUIAutomationElement,
     value: FieldValue,
@@ -99,6 +101,54 @@ impl PendingField {
         self.value
             .change()
             .map(|v| v.chars().take(MAX_STORED_TEXT).collect())
+    }
+}
+
+/// Per-phase timing of one click, reported as [`RecorderEvent::Trace`] when
+/// the `SOP_TRACE_TIMING` environment variable is set. Makes an
+/// intermittent slow click explain itself in a log.
+struct Timing {
+    on: bool,
+    at: Instant,
+    start: Instant,
+    last: Instant,
+    phases: Vec<(&'static str, Duration)>,
+}
+
+impl Timing {
+    fn new(on: bool, at: Instant) -> Self {
+        let now = Instant::now();
+        Self {
+            on,
+            at,
+            start: now,
+            last: now,
+            phases: Vec::new(),
+        }
+    }
+
+    fn mark(&mut self, phase: &'static str) {
+        if self.on {
+            let now = Instant::now();
+            self.phases.push((phase, now - self.last));
+            self.last = now;
+        }
+    }
+
+    fn report(&self, click: u64) -> Option<String> {
+        self.on.then(|| {
+            let ms = |d: Duration| d.as_millis();
+            let phases: Vec<String> = self
+                .phases
+                .iter()
+                .map(|(p, d)| format!("{p} {}", ms(*d)))
+                .collect();
+            format!(
+                "click {click}: queued {} ms, then {} (ms)",
+                ms(self.start.saturating_duration_since(self.at)),
+                phases.join(", ")
+            )
+        })
     }
 }
 
@@ -162,6 +212,10 @@ struct Recorder<'a, F> {
     pending: Option<PendingField>,
     /// Consecutive clicks whose session save failed (0 = saved).
     unsaved_clicks: u32,
+    /// Keeps reading the pending field while this thread is busy.
+    sampler: FieldSampler,
+    /// Report per-click timing (`SOP_TRACE_TIMING`).
+    trace: bool,
 }
 
 pub fn record(
@@ -196,6 +250,8 @@ pub fn record(
         shot_seq: 0,
         pending: None,
         unsaved_clicks: 0,
+        sampler: FieldSampler::start()?,
+        trace: std::env::var_os("SOP_TRACE_TIMING").is_some(),
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
@@ -226,22 +282,23 @@ pub fn record(
             ));
             break;
         }
-        match rx.recv_timeout(FIELD_POLL) {
+        match rx.recv_timeout(TICK) {
             Ok(HookEvent::StopHotkey) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Idle: no click in flight, so the field value is trustworthy.
-                if let Some(p) = rec.pending.as_mut() {
-                    p.poll();
-                }
-            }
-            Ok(HookEvent::ButtonDown { button, pt, at }) => {
+            // The pending field is read by the sampler thread.
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(HookEvent::ButtonDown {
+                button,
+                pt,
+                at,
+                seq,
+            }) => {
                 let root = screen::root_window_at(pt);
                 if let Some(w) = root
                     && (ignored.contains(&w) || screen::process_id(w) == own_pid)
                 {
                     continue;
                 }
-                rec.on_click(button, pt, at, root);
+                rec.on_click(button, pt, at, seq, root);
                 presses += 1;
             }
         }
@@ -274,26 +331,50 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         button: sop_core::MouseButton,
         pt: Point,
         at: Instant,
+        seq: u64,
         root: Option<HWND>,
     ) {
         let at_ms = at.saturating_duration_since(self.started).as_millis() as u64;
+        let mut timing = Timing::new(self.trace, at);
         // The hook does not block the click, so the target app handles it in
         // parallel with us. Grab UIA + pixels immediately; most controls act
         // on button-up, which gives us a head start. The previous field's
-        // value comes from idle polling, not a (possibly post-click) re-read.
+        // value comes from the sampler as of this click, not a (possibly
+        // post-click) re-read.
         let element = self.uia.element_at(pt);
+        timing.mark("element");
         // The clicked field's value is read first, before the slower
         // screenshot and property reads, so the user has had as little time
         // as possible to type into it.
         let first_read = element.as_ref().and_then(uia::editable_value);
         let read_was_late = at.elapsed() > LATE_READ;
-        let shot = self.screenshot(pt);
-        let info = element.as_ref().map(uia::describe);
-        let window = root.map(screen::window_info).unwrap_or_default();
+        timing.mark("value");
 
-        let prev = self.pending.take();
+        // Settle the previous field, then hand the new one to the sampler
+        // right away: the rest of this click can take over a second (first
+        // click into an app), and text typed meanwhile must still be seen.
+        let mut prev = self.pending.take();
+        if let Some(p) = prev.as_mut()
+            && let Some(v) = self.sampler.latest()
+        {
+            p.value.observe(v);
+        }
+        match (&element, &first_read) {
+            // Documents are whole files, not inputs (see below): not tracked.
+            (Some(el), Some(v)) if !uia::is_document(el) => self.sampler.watch(el, seq, v.clone()),
+            _ => self.sampler.clear(),
+        }
+
+        let shot = self.screenshot(pt);
+        timing.mark("screenshot");
+        let info = element.as_ref().map(uia::describe);
+        timing.mark("describe");
+        let window = root.map(screen::window_info).unwrap_or_default();
+        timing.mark("window");
+
         // A repeat click on the field being tracked (e.g. a double-click to
-        // select a word) keeps its polled value as the trusted baseline.
+        // select a word) keeps its last value read before this click as the trusted
+        // baseline.
         let repeat_baseline = prev
             .as_ref()
             .zip(element.as_ref())
@@ -329,6 +410,9 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
                 info: info.clone(),
                 window: window.clone(),
             });
+        } else {
+            // Not a tracked input after all (password, document).
+            self.sampler.clear();
         }
 
         self.push(Step {
@@ -363,6 +447,10 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
                 }
             }
         }
+        timing.mark("save");
+        if let Some(line) = timing.report(seq) {
+            (self.on_event)(RecorderEvent::Trace(line));
+        }
     }
 
     fn screenshot(&mut self, pt: Point) -> Option<Screenshot> {
@@ -395,8 +483,16 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
 
     fn finish(mut self) -> Result<Session> {
         // Text typed into the last field before stopping. No click is in
-        // flight now, so a fresh read is safe.
-        if let Some(mut field) = self.pending.take()
+        // flight now, so a fresh read is safe; the sampler's latest value
+        // stands in if that read fails.
+        let mut last = self.pending.take();
+        if let Some(f) = last.as_mut()
+            && let Some(v) = self.sampler.latest()
+        {
+            f.value.observe(v);
+        }
+        self.sampler.clear();
+        if let Some(mut field) = last
             && let Some(text) = field.change(true)
         {
             let center = field.info.bounds.map_or(Point::default(), |b| Point {

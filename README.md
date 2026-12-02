@@ -76,7 +76,7 @@ what the patterns describe (a customer name needs your own
 ```
 crates/
   sop-core     session model (session.json), click normalization, step text templates   (platform-independent)
-  sop-capture  Windows recorder: WH_MOUSE_LL hook thread -> channel -> worker (UIA + GDI screenshot); on-device OCR for redaction
+  sop-capture  Windows recorder: WH_MOUSE_LL hook thread -> channel -> worker (UIA + GDI screenshot) + field sampler thread; on-device OCR for redaction
   sop-export   cropping/highlighting, DOCX (docx-rs) and Markdown writers
 apps/
   sop-cli      `sop` binary
@@ -97,13 +97,16 @@ Capture pipeline, per click:
    same time. Capture is fast and happens on button-down, while most controls
    act on button-up. Clicks that act on button-down (for example, opening a
    menu) can occasionally show the resulting state.
-3. **Typed text.** The value of the last clicked editable field is sampled
-   every 50 ms while idle. The next click then records the final value, even
-   when that click clears the field (for example, a "Send" button). The
-   field's starting value is read first thing when its click is handled. If
-   that happens more than 150 ms after the click (for example, the first
-   click into an app while UI Automation connects to it), the user may
-   already have typed, so any non-empty value is reported as typed text.
+3. **Typed text.** The field's starting value is read first thing when its
+   click is handled, and the field is then handed to a **sampler thread**
+   that reads it every 30 ms, however long the worker takes with the rest of
+   the click. The next click records the last value read *before* it went
+   down, so text survives even when that click clears the field (for
+   example, a "Send" button). If the starting value is read more than 150 ms
+   after the click (for example, the first click into an app while UI
+   Automation connects to it), the user may already have typed, so any
+   non-empty value is reported as typed text. Set `SOP_TRACE_TIMING=1` to
+   print how long each phase of each click took.
 4. A **writer thread** encodes and saves the PNGs, so encoding never delays
    the next click.
 5. On stop, click pairs within the system double-click time are merged, and
