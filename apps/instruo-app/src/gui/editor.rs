@@ -1,9 +1,20 @@
 //! The editor screen: toolbar and banners, the step list on the left and the
 //! selected step on the right. Every change goes through [`Doc`].
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
-use instruo_app::doc::{Doc, Row};
+use instruo_app::doc::{Doc, Row, edited_index};
 use instruo_core::text::parse_markdown_bold;
+
+use super::{
+    canvas::{Action, Canvas},
+    ocr::OcrStatus,
+    preview::{self, Outcome, Previews},
+};
+
+const CAPTION: &str = "Drag to black out an area. Click a box you drew to remove it.";
+const PREVIEW_MIN_HEIGHT: f32 = 240.0;
 
 const ROW_HEIGHT: f32 = 28.0;
 const ADD_WIDTH: f32 = 120.0;
@@ -18,11 +29,22 @@ pub struct Editor {
     text_from: Option<(usize, u64)>,
     focus_text: bool,
     confirm_reset: bool,
+    ocr: OcrStatus,
+    previews: Previews,
+    canvas: Canvas,
 }
 
 impl Editor {
-    pub fn new(doc: Doc) -> Self {
+    /// Opens the editor on `doc` and starts checking its screenshots.
+    pub fn new(doc: Doc, ctx: &egui::Context) -> Self {
         let selected = doc.rows().iter().find(|r| !r.deleted).map(|r| r.entry);
+        let ocr = OcrStatus::start(ctx.clone(), doc.session_dir.clone(), &doc.raw);
+        let previews = Previews::new(
+            ctx.clone(),
+            doc.session_dir.clone(),
+            Arc::new(doc.raw.clone()),
+            ocr.cache.clone(),
+        );
         Editor {
             doc,
             selected,
@@ -30,11 +52,15 @@ impl Editor {
             text_from: None,
             focus_text: false,
             confirm_reset: false,
+            ocr,
+            previews,
+            canvas: Canvas::default(),
         }
     }
 
     /// Draws the screen; returns true to go back to the recordings.
     pub fn ui(&mut self, ui: &mut Ui) -> bool {
+        self.ocr.poll();
         self.shortcuts(ui.ctx());
         let rows = self.doc.rows();
         self.keep_selection_valid(&rows);
@@ -154,6 +180,7 @@ impl Editor {
             if let Some(error) = &self.doc.save_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
+            self.ocr.banner(ui);
             ui.add_space(4.0);
         });
         back
@@ -291,13 +318,71 @@ impl Editor {
         });
 
         ui.add_space(12.0);
-        // The screenshot preview goes here.
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_min_size(egui::vec2(ui.available_width(), 240.0));
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Preview coming…").weak());
-            });
-        });
+        self.preview(ui, entry);
+    }
+
+    /// The step as it will be exported. Steps exported without an image
+    /// (no screenshot, or not shown) get no image area.
+    fn preview(&mut self, ui: &mut Ui, entry: usize) {
+        let Some(step) = self.doc.edits.steps.get(entry) else {
+            return;
+        };
+        let source = step.source.clone();
+        if self.doc.screenshot_source(entry).is_none()
+            || edited_index(&self.doc.edits, entry).is_none()
+        {
+            return;
+        }
+        let want = preview::Key {
+            version: self.doc.version(),
+            ocr_generation: self.ocr.generation,
+            entry,
+        };
+        self.previews
+            .update(ui.ctx(), want, source, &self.doc.edits);
+        let editable = self.editable();
+        let checking = self.ocr.running();
+        let mut action = None;
+        match self.previews.get(want) {
+            Some((p, current)) => match &p.outcome {
+                // A screenshot without OCR result is shown only once the
+                // check is over (it failed): then the export has no text
+                // masks for it either. An older one is never shown.
+                Outcome::Image { unscanned, .. } if *unscanned && (checking || !current) => {
+                    waiting(ui);
+                }
+                Outcome::Image {
+                    rendered, texture, ..
+                } => {
+                    let boxes = &self.doc.edits.steps[entry].redact_boxes;
+                    action = self
+                        .canvas
+                        .show(ui, rendered, texture, boxes, editable, !current);
+                    if editable {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(CAPTION).weak());
+                    }
+                }
+                Outcome::Missing => framed(ui, |ui| {
+                    ui.label(RichText::new("Screenshot missing").weak());
+                }),
+                Outcome::NoImage => {}
+                Outcome::Failed(e) => {
+                    let text = format!("This screenshot can't be shown: {e}");
+                    ui.colored_label(ui.visuals().error_fg_color, text);
+                }
+            },
+            None => waiting(ui),
+        }
+        match action {
+            Some(Action::Add(rect)) => {
+                self.doc.add_box(entry, rect);
+            }
+            Some(Action::Remove(i)) => {
+                self.doc.remove_box(entry, i);
+            }
+            None => {}
+        }
     }
 
     fn reset_dialog(&mut self, ctx: &egui::Context) {
@@ -355,4 +440,19 @@ fn one_line(markdown: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A framed area of the preview's size around `contents`, centered.
+fn framed(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_min_size(egui::vec2(ui.available_width(), PREVIEW_MIN_HEIGHT));
+        ui.centered_and_justified(contents);
+    });
+}
+
+/// The preview area while the step renders or its screenshot is checked.
+fn waiting(ui: &mut Ui) {
+    framed(ui, |ui| {
+        ui.spinner();
+    });
 }

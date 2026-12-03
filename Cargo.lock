@@ -1544,6 +1544,7 @@ dependencies = [
  "anyhow",
  "eframe",
  "image",
+ "instruo-capture",
  "instruo-core",
  "instruo-export",
  "jiff",

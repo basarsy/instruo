@@ -1,9 +1,12 @@
 //! The editor window: the app shell and switching between the home screen
 //! and the editor. All edits go through [`instruo_app::doc::Doc`].
 
+mod canvas;
 mod editor;
 mod fonts;
 mod home;
+mod ocr;
+mod preview;
 
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
@@ -31,7 +34,7 @@ pub fn run(session: Option<PathBuf>) -> ExitCode {
         native_options(),
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(fonts);
-            Ok(Box::new(App::new(session)))
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), session)))
         }),
     );
     match result {
@@ -99,18 +102,20 @@ enum Screen {
 }
 
 struct App {
+    ctx: egui::Context,
     screen: Screen,
     /// The window title last sent to the OS.
     title: String,
 }
 
 impl App {
-    fn new(session: Option<PathBuf>) -> Self {
+    fn new(ctx: egui::Context, session: Option<PathBuf>) -> Self {
         let screen = match session {
-            Some(dir) => open(dir),
+            Some(dir) => open(&ctx, dir),
             None => Screen::Home(Home::new(None)),
         };
         App {
+            ctx,
             screen,
             title: HOME_TITLE.to_string(),
         }
@@ -118,9 +123,9 @@ impl App {
 }
 
 /// The editor on `dir`, or the home screen saying why it can't be opened.
-fn open(dir: PathBuf) -> Screen {
+fn open(ctx: &egui::Context, dir: PathBuf) -> Screen {
     match Doc::open(&dir) {
-        Ok(doc) => Screen::Editor(Box::new(Editor::new(doc))),
+        Ok(doc) => Screen::Editor(Box::new(Editor::new(doc, ctx))),
         Err(e) => Screen::Home(Home::new(Some(format!("{e:#}")))),
     }
 }
@@ -128,7 +133,7 @@ fn open(dir: PathBuf) -> Screen {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let next = match &mut self.screen {
-            Screen::Home(home) => home.ui(ui).map(open),
+            Screen::Home(home) => home.ui(ui).map(|dir| open(&self.ctx, dir)),
             Screen::Editor(editor) => editor.ui(ui).then(|| Screen::Home(Home::new(None))),
         };
         if let Some(next) = next {
