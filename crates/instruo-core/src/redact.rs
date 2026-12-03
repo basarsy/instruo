@@ -137,9 +137,8 @@ impl Redactor {
     pub fn with_terms(mut self, terms: &[String]) -> Self {
         for term in terms.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
             self.patterns.push(
-                // An escaped literal always compiles.
-                Pattern::plain(&format!("(?i){}", regex::escape(term)))
-                    .expect("escaped literal is a valid regex"),
+                // Escaped literals and fixed classes always compile.
+                Pattern::plain(&term_pattern(term)).expect("term pattern is a valid regex"),
             );
         }
         self
@@ -223,6 +222,28 @@ impl Redactor {
         }
         out
     }
+}
+
+/// A case-insensitive regex matching `term` literally. `(?i)` uses simple
+/// case folding, which misses the Turkish dotted and dotless i (`İSTANBUL`
+/// vs `istanbul`) and the German sharp s (`STRASSE` vs `straße`), so those
+/// letters get explicit alternatives.
+fn term_pattern(term: &str) -> String {
+    const SHARP_S: &str = "(?:ss|ß|ẞ)";
+    let mut re = String::from("(?i)");
+    let mut chars = term.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            'i' | 'I' | 'İ' | 'ı' => re.push_str("[iIİı]"),
+            'ß' | 'ẞ' => re.push_str(SHARP_S),
+            's' | 'S' if chars.peek().is_some_and(|n| matches!(n, 's' | 'S')) => {
+                chars.next();
+                re.push_str(SHARP_S);
+            }
+            c => re.push_str(&regex::escape(c.encode_utf8(&mut [0; 4]))),
+        }
+    }
+    re
 }
 
 /// Whether `b` starts closer after `a` than a normal word space (about a
@@ -1075,6 +1096,27 @@ mod tests {
             strong,
         };
         assert_eq!(runs, vec![run("Send to ", false), run(REDACTED, true)]);
+    }
+
+    #[test]
+    fn terms_match_turkish_and_german_case_forms() {
+        let pairs = [
+            ("istanbul", "İSTANBUL"),
+            ("İSTANBUL", "istanbul"),
+            ("Işık", "IŞIK"),
+            ("IŞIK", "Işık"),
+            ("straße", "STRASSE"),
+            ("STRASSE", "straße"),
+            ("Strasse", "STRAẞE"),
+        ];
+        for (term, text) in pairs {
+            let r = Redactor::new(&[]).unwrap().with_terms(&[term.into()]);
+            assert_eq!(
+                r.redact_text(&format!("at {text} now")),
+                "at [REDACTED] now",
+                "term {term:?} in text {text:?}"
+            );
+        }
     }
 
     #[test]
