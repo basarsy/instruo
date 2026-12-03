@@ -89,6 +89,9 @@ jobs:
       - name: Record and export a scripted session
         shell: pwsh
         run: ./scripts/e2e.ps1 -Exe target/debug/instruo.exe -Out "$env:RUNNER_TEMP/e2e"
+      - name: Record the first click into a fresh Edge window
+        shell: pwsh
+        run: ./scripts/e2e-edge.ps1 -Exe target/debug/instruo.exe -Out "$env:RUNNER_TEMP/e2e/edge"
       - name: Upload e2e output on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
