@@ -215,8 +215,16 @@ impl Doc {
         edits.steps.get_mut(entry)
     }
 
+    /// Sets or clears `entry`'s text. Setting the text it already has is a
+    /// no-op (false, no undo step, nothing saved).
     pub fn set_text(&mut self, entry: usize, text: Option<String>) -> bool {
-        self.change(|e| Self::entry_mut(e, entry).map(|s| s.text = text).is_some())
+        self.change(|e| match Self::entry_mut(e, entry) {
+            Some(s) if s.text != text => {
+                s.text = text;
+                true
+            }
+            _ => false,
+        })
     }
 
     pub fn delete(&mut self, entry: usize) -> bool {
@@ -323,9 +331,13 @@ impl Doc {
         }
     }
 
+    /// Discards all edits. A no-op (false) when there are none.
     pub fn reset_to_recording(&mut self) -> bool {
         let fresh = Edits::for_session(&self.raw);
         self.change(|e| {
+            if *e == fresh {
+                return false;
+            }
             *e = fresh;
             true
         })
@@ -789,6 +801,33 @@ mod tests {
         assert_eq!(copy.edits, doc.edits);
         assert_eq!(copy.version(), doc.version());
         assert!(!copy.can_undo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reset_of_an_unedited_recording_is_a_no_op() {
+        let dir = temp_session("reset-noop");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(!doc.reset_to_recording());
+        assert!(!doc.can_undo());
+        assert_eq!(doc.version(), 0);
+        assert!(!dir.join(EDITS_FILE).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn setting_the_current_text_is_a_no_op() {
+        let dir = temp_session("text-noop");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(!doc.set_text(0, None));
+        assert!(!doc.can_undo());
+        assert!(!dir.join(EDITS_FILE).exists());
+        assert!(doc.set_text(1, Some("Open **Suppliers**".into())));
+        let version = doc.version();
+        assert!(!doc.set_text(1, Some("Open **Suppliers**".into())));
+        assert_eq!(doc.version(), version);
+        assert!(doc.undo());
+        assert!(!doc.can_undo(), "the repeated set_text pushed an undo step");
         fs::remove_dir_all(&dir).unwrap();
     }
 
