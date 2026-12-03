@@ -87,6 +87,8 @@ mod tests {
                 width: 1,
                 height: 1,
             }),
+            text: None,
+            manual_redactions: Vec::new(),
         }
     }
 

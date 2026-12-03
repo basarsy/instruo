@@ -549,6 +549,8 @@ mod tests {
                 }),
                 window: window.clone(),
                 screenshot: None,
+                text: None,
+                manual_redactions: Vec::new(),
             },
             Step {
                 at_ms: 1,
@@ -563,6 +565,8 @@ mod tests {
                 }),
                 window: window.clone(),
                 screenshot: None,
+                text: None,
+                manual_redactions: Vec::new(),
             },
             Step {
                 at_ms: 2,
@@ -580,6 +584,8 @@ mod tests {
                     bounds: None,
                 },
                 screenshot: None,
+                text: None,
+                manual_redactions: Vec::new(),
             },
         ];
         s

@@ -44,6 +44,8 @@ fn step(action: Action, window: &WindowInfo, shot: &str) -> Step {
             width: 200,
             height: 100,
         }),
+        text: None,
+        manual_redactions: Vec::new(),
     }
 }
 

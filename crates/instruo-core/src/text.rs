@@ -57,6 +57,12 @@ fn verb(action: &Action) -> &'static str {
 
 /// Builds the one-line instruction for a step.
 pub fn instruction(step: &Step) -> Vec<Run> {
+    if let Some(text) = step.text.as_deref().filter(|t| !t.trim().is_empty()) {
+        return parse_markdown_bold(text);
+    }
+    if matches!(step.action, Action::Note) {
+        return Vec::new();
+    }
     let label = step
         .element
         .as_ref()
@@ -138,6 +144,57 @@ pub fn instruction(step: &Step) -> Vec<Run> {
     runs
 }
 
+/// Inverse of [`instruction_markdown`]: `**…**` becomes a strong run and a
+/// backslash before a character `escape_md` escapes yields that character
+/// literally. Any other backslash (e.g. in a Windows path) and an unmatched `**`
+/// stay literal text.
+pub fn parse_markdown_bold(s: &str) -> Vec<Run> {
+    fn push(runs: &mut Vec<Run>, text: String, strong: bool) {
+        if text.is_empty() {
+            return;
+        }
+        match runs.last_mut() {
+            Some(last) if last.strong == strong => last.text.push_str(&text),
+            _ => runs.push(Run { text, strong }),
+        }
+    }
+
+    let chars: Vec<char> = s.chars().collect();
+    let mut runs = Vec::new();
+    let mut plain = String::new();
+    // Text collected since an opening `**`, if one is pending.
+    let mut open: Option<String> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let cur = open.as_mut().unwrap_or(&mut plain);
+        match chars[i] {
+            '\\' if chars.get(i + 1).is_some_and(|c| ESCAPED.contains(c)) => {
+                cur.push(chars[i + 1]);
+                i += 2;
+            }
+            '*' if chars.get(i + 1) == Some(&'*') => {
+                if let Some(strong) = open.take() {
+                    push(&mut runs, std::mem::take(&mut plain), false);
+                    push(&mut runs, strong, true);
+                } else {
+                    open = Some(String::new());
+                }
+                i += 2;
+            }
+            c => {
+                cur.push(c);
+                i += 1;
+            }
+        }
+    }
+    if let Some(rest) = open {
+        plain.push_str("**");
+        plain.push_str(&rest);
+    }
+    push(&mut runs, plain, false);
+    runs
+}
+
 /// Plain-text rendering, with `strong` runs wrapped in `**` (Markdown).
 pub fn instruction_markdown(step: &Step) -> String {
     instruction(step)
@@ -152,14 +209,14 @@ pub fn instruction_markdown(step: &Step) -> String {
         .collect()
 }
 
+/// Characters `escape_md` prefixes with a backslash.
+const ESCAPED: [char; 10] = ['*', '_', '`', '[', ']', '\\', '|', '<', '>', '#'];
+
 /// Escapes Markdown inline syntax, including `|` so text is safe in tables.
 pub fn escape_md(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if matches!(
-            c,
-            '*' | '_' | '`' | '[' | ']' | '\\' | '|' | '<' | '>' | '#'
-        ) {
+        if ESCAPED.contains(&c) {
             out.push('\\');
         }
         out.push(c);
@@ -196,6 +253,8 @@ mod tests {
                 ..Default::default()
             },
             screenshot: None,
+            text: None,
+            manual_redactions: Vec::new(),
         }
     }
 
@@ -308,5 +367,95 @@ mod tests {
     fn markdown_is_escaped() {
         let s = step(LEFT, "a*b_c", Some(ControlKind::Button));
         assert_eq!(instruction_markdown(&s), "Click the **a\\*b\\_c** button.");
+    }
+
+    fn plain(t: &str) -> Run {
+        Run::plain(t)
+    }
+
+    #[test]
+    fn override_text_replaces_generated_sentence() {
+        let mut s = step(LEFT, "Save", Some(ControlKind::Button));
+        s.text = Some("Click **Save** to finish.".into());
+        assert_eq!(
+            instruction(&s),
+            vec![plain("Click "), Run::strong("Save"), plain(" to finish.")]
+        );
+    }
+
+    #[test]
+    fn blank_override_falls_back_to_generated() {
+        let mut s = step(LEFT, "Save", Some(ControlKind::Button));
+        let generated = instruction(&s);
+        s.text = Some("   ".into());
+        assert_eq!(instruction(&s), generated);
+    }
+
+    #[test]
+    fn markdown_round_trip() {
+        let steps = [
+            step(LEFT, "Save", Some(ControlKind::Button)),
+            step(
+                Action::Click {
+                    button: MouseButton::Right,
+                },
+                "Copy",
+                Some(ControlKind::MenuItem),
+            ),
+            step(
+                Action::DoubleClick {
+                    button: MouseButton::Left,
+                },
+                "Report.xlsx",
+                Some(ControlKind::ListItem),
+            ),
+            step(
+                Action::EnterText {
+                    text: "PN-1234".into(),
+                },
+                "Part number",
+                Some(ControlKind::Edit),
+            ),
+            step(
+                Action::EnterText {
+                    text: String::new(),
+                },
+                "Comment",
+                Some(ControlKind::Edit),
+            ),
+            step(LEFT, "  ", None),
+            step(LEFT, "a*b_c", Some(ControlKind::Button)),
+        ];
+        for s in &steps {
+            assert_eq!(
+                parse_markdown_bold(&instruction_markdown(s)),
+                instruction(s)
+            );
+        }
+    }
+
+    #[test]
+    fn unmatched_bold_marker_is_literal() {
+        assert_eq!(parse_markdown_bold("a ** b"), vec![plain("a ** b")]);
+    }
+
+    #[test]
+    fn backslash_before_ordinary_char_is_literal() {
+        assert_eq!(
+            parse_markdown_bold(r"Open C:\Data"),
+            vec![plain(r"Open C:\Data")]
+        );
+    }
+
+    #[test]
+    fn note_step_uses_its_text() {
+        let mut s = step(Action::Note, "", None);
+        s.text = Some("Press **Tab**.".into());
+        assert_eq!(
+            instruction(&s),
+            vec![plain("Press "), Run::strong("Tab"), plain(".")]
+        );
+        s.text = None;
+        assert!(instruction(&s).is_empty());
     }
 }

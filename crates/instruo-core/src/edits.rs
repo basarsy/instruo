@@ -139,6 +139,8 @@ mod tests {
                 element: None,
                 window: WindowInfo::default(),
                 screenshot: None,
+                text: None,
+                manual_redactions: Vec::new(),
             });
         }
         s
