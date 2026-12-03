@@ -1,6 +1,7 @@
 //! Platform-independent core of Instruo: the session model, step
 //! normalization and template-based instruction text.
 
+pub mod edits;
 pub mod model;
 pub mod normalize;
 pub mod redact;

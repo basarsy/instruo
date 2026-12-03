@@ -98,6 +98,8 @@ pub enum Action {
     EnterText {
         text: String,
     },
+    /// A step added in the editor: no click, just its `Step::text`.
+    Note,
 }
 
 /// Normalized UI Automation control kinds we write templates for.
@@ -174,6 +176,12 @@ pub struct Step {
     pub element: Option<ElementInfo>,
     pub window: WindowInfo,
     pub screenshot: Option<Screenshot>,
+    /// Replaces the generated sentence (Markdown: `**bold**`, backslash escapes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Boxes drawn by the user to hide, in screen coordinates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_redactions: Vec<Rect>,
 }
 
 impl Step {
@@ -279,6 +287,8 @@ mod tests {
                 width: 1920,
                 height: 1080,
             }),
+            text: None,
+            manual_redactions: Vec::new(),
         });
         s
     }
@@ -357,5 +367,14 @@ mod tests {
             bottom: 20,
         };
         assert_eq!(a.intersect(&c), None);
+    }
+
+    #[test]
+    fn old_session_json_still_loads() {
+        let json = serde_json::to_string(&sample_session()).unwrap();
+        assert!(!json.contains("\"text\"") && !json.contains("manual_redactions"));
+        let s: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(s.steps[0].text, None);
+        assert!(s.steps[0].manual_redactions.is_empty());
     }
 }

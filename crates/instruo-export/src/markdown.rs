@@ -42,6 +42,21 @@ pub fn write_markdown(
         )?;
     }
     writeln!(md, "| **Recorded on** | {} |\n", session.recorded_date())?;
+    for (heading, body) in [
+        ("Purpose", &meta.purpose),
+        ("Scope", &meta.scope),
+        ("Prerequisites", &meta.prerequisites),
+    ] {
+        if body.trim().is_empty() {
+            continue;
+        }
+        writeln!(md, "## {heading}\n")?;
+        // Each line is its own paragraph, as in the Word export; a single
+        // newline would join them in Markdown viewers.
+        for line in body.lines().filter(|l| !l.trim().is_empty()) {
+            writeln!(md, "{}\n", escape_md(line))?;
+        }
+    }
     writeln!(md, "## Procedure\n")?;
 
     let mut prev = None;

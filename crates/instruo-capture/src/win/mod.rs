@@ -391,6 +391,8 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
                 element: Some(field.info),
                 window: field.window,
                 screenshot: shot.clone(),
+                text: None,
+                manual_redactions: Vec::new(),
             });
         }
 
@@ -422,6 +424,8 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             element: info,
             window,
             screenshot: shot,
+            text: None,
+            manual_redactions: Vec::new(),
         });
         // Persist after every click so a crash or kill loses at most one step.
         // A failed save (disk full, antivirus lock) must not end the
@@ -508,6 +512,8 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
                 element: Some(field.info),
                 window: field.window,
                 screenshot: shot,
+                text: None,
+                manual_redactions: Vec::new(),
             });
         }
 

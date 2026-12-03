@@ -53,6 +53,8 @@ mod tests {
                 width: 1,
                 height: 1,
             }),
+            text: None,
+            manual_redactions: Vec::new(),
         }
     }
 
@@ -81,5 +83,13 @@ pub struct ExportOptions {
     pub doc_number: String,
     pub revision: String,
     pub author: String,
+    /// Text of the Purpose section; may span several lines. Empty leaves a
+    /// placeholder in Word and omits the section from Markdown. Not redacted
+    /// here: callers must redact it before building the options.
+    pub purpose: String,
+    /// Text of the Scope section. Same rules as `purpose`.
+    pub scope: String,
+    /// Text of the Prerequisites section. Same rules as `purpose`.
+    pub prerequisites: String,
     pub render: RenderOptions,
 }

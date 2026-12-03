@@ -36,10 +36,20 @@ pub fn write_docx(
     doc = doc.add_paragraph(para("Title").add_run(Run::new().add_text(&session.title)));
     doc = doc.add_table(control_table(session, meta));
 
-    for (n, heading) in ["Purpose", "Scope", "Prerequisites"].iter().enumerate() {
-        doc = doc
-            .add_paragraph(heading1(&format!("{}. {heading}", n + 1)))
-            .add_paragraph(placeholder());
+    let details = [
+        ("Purpose", &meta.purpose),
+        ("Scope", &meta.scope),
+        ("Prerequisites", &meta.prerequisites),
+    ];
+    for (n, (heading, body)) in details.into_iter().enumerate() {
+        doc = doc.add_paragraph(heading1(&format!("{}. {heading}", n + 1)));
+        if body.trim().is_empty() {
+            doc = doc.add_paragraph(placeholder());
+        } else {
+            for line in body.lines() {
+                doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text(line)));
+            }
+        }
     }
 
     doc = doc.add_paragraph(heading1("4. Procedure"));
