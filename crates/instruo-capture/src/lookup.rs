@@ -11,8 +11,10 @@ use std::time::Duration;
 use instruo_core::Rect;
 
 /// Pause between repeated lookups.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const RETRY_INTERVAL: Duration = Duration::from_millis(10);
 /// Repeats at most; measured trees were ready after 5-40 ms.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const RETRY_MAX: u32 = 8;
 
 /// Whether `element` (a pane or document when `container`) looks like the
