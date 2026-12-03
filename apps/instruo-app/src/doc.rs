@@ -119,6 +119,91 @@ pub fn find_entry(edits: &Edits, key: &EntryKey) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// The editor's selected entry, never a deleted one. It stays on the same
+/// step when undo, redo, a reset or an added step move it to another index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    entry: Option<usize>,
+    /// The step `entry` shows (see [`entry_key`]).
+    key: Option<EntryKey>,
+    /// The doc version `entry` was last checked against.
+    at: u64,
+}
+
+impl Selection {
+    /// The first step that is not deleted, if any.
+    pub fn first(doc: &Doc) -> Self {
+        let mut selection = Selection {
+            entry: None,
+            key: None,
+            at: 0,
+        };
+        let first = doc.rows().iter().find(|r| !r.deleted).map(|r| r.entry);
+        selection.set(doc, first);
+        selection
+    }
+
+    pub fn entry(&self) -> Option<usize> {
+        self.entry
+    }
+
+    /// Selects `entry` and remembers which step it is.
+    pub fn set(&mut self, doc: &Doc, entry: Option<usize>) {
+        self.entry = entry;
+        self.key = entry.and_then(|e| entry_key(&doc.edits, e));
+        self.at = doc.version();
+    }
+
+    /// The user picked `entry`: text being typed for another entry is
+    /// committed first. Also when `entry` is the selected index, since a
+    /// change may have put another step there (a step added just above).
+    pub fn select(&mut self, doc: &mut Doc, entry: usize) {
+        if self.entry != Some(entry) {
+            doc.commit_pending();
+        }
+        self.set(doc, Some(entry));
+    }
+
+    /// After a change to `doc` (`rows` is `doc.rows()`): back on the same
+    /// step, wherever it now is. If that step is gone or deleted, the
+    /// nearest one that is not.
+    pub fn follow(&mut self, doc: &Doc, rows: &[Row]) {
+        let selectable = |i: usize| rows.get(i).is_some_and(|r| !r.deleted);
+        let mut entry = self.entry;
+        if doc.version() != self.at {
+            let found = self.key.as_ref().and_then(|k| find_entry(&doc.edits, k));
+            entry = match (found, entry) {
+                (Some(i), _) if selectable(i) => Some(i),
+                (Some(i), _) => nearest_selectable(rows, i),
+                (None, Some(old)) if selectable(old) => Some(old),
+                (None, Some(old)) => nearest_selectable(rows, old),
+                (None, None) => rows.iter().find(|r| !r.deleted).map(|r| r.entry),
+            };
+        }
+        if let Some(e) = entry
+            && !selectable(e)
+        {
+            entry = nearest_selectable(rows, e);
+        }
+        self.set(doc, entry);
+    }
+}
+
+/// The first entry after `entry` that is not deleted, else the last one
+/// before it.
+pub fn nearest_selectable(rows: &[Row], entry: usize) -> Option<usize> {
+    rows.iter()
+        .skip(entry + 1)
+        .find(|r| !r.deleted)
+        .or_else(|| {
+            rows.iter()
+                .take(entry.min(rows.len()))
+                .rev()
+                .find(|r| !r.deleted)
+        })
+        .map(|r| r.entry)
+}
+
 /// Every box drawn on the screenshot `file`, as `(entry, index, rect)`:
 /// the boxes of all entries showing that file, deleted ones included,
 /// since the export blacks them out on every step showing it. Automatic
@@ -1222,6 +1307,53 @@ mod tests {
         assert!(doc.undo());
         assert_eq!(find_entry(&doc.edits, &note), None);
         assert_eq!(entry_key(&doc.edits, 9), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// "+ Add step here" on the step just above the selected one: the new
+    /// step takes the selected index, and must be the one selected (and
+    /// typed into), not the step pushed down by it.
+    #[test]
+    fn adding_a_step_above_the_selection_selects_the_new_step() {
+        let dir = temp_session("add-above");
+        let mut doc = Doc::open(&dir).unwrap();
+        let mut selection = Selection::first(&doc);
+        selection.select(&mut doc, 1);
+        doc.set_pending_text(1, "Typed".into());
+        let new = doc.add_after(0, String::new(), None).unwrap();
+        assert_eq!(new, 1);
+        selection.select(&mut doc, new);
+        // The next frame.
+        selection.follow(&doc, &doc.rows());
+        assert_eq!(selection.entry(), Some(1));
+        assert_eq!(
+            entry_key(&doc.edits, 1).unwrap().0,
+            StepSource::Added {
+                screenshot_from: None
+            }
+        );
+        // The typing went to the step it was typed for.
+        assert_eq!(doc.edits.steps[2].text.as_deref(), Some("Typed"));
+        // And it stays on the new step through later changes.
+        assert!(doc.set_text(3, Some("Later".into())));
+        selection.follow(&doc, &doc.rows());
+        assert_eq!(selection.entry(), Some(1));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn selection_moves_off_a_deleted_step() {
+        let dir = temp_session("select-deleted");
+        let mut doc = Doc::open(&dir).unwrap();
+        let mut selection = Selection::first(&doc);
+        assert_eq!(selection.entry(), Some(0));
+        selection.select(&mut doc, 2);
+        assert!(doc.delete(2));
+        selection.follow(&doc, &doc.rows());
+        assert_eq!(selection.entry(), Some(1));
+        assert!(doc.undo());
+        selection.follow(&doc, &doc.rows());
+        assert_eq!(selection.entry(), Some(1));
         fs::remove_dir_all(&dir).unwrap();
     }
 

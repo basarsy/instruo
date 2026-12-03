@@ -8,8 +8,8 @@ use std::{
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
 use instruo_app::doc::{
-    CHANGED_ELSEWHERE, Doc, EntryKey, Row, drawn_boxes_for_file, edited_index, entry_key,
-    find_entry, redacted_sentences,
+    CHANGED_ELSEWHERE, Doc, Row, Selection, drawn_boxes_for_file, edited_index, nearest_selectable,
+    redacted_sentences,
 };
 
 use super::{
@@ -30,14 +30,8 @@ const TYPING_IDLE: Duration = Duration::from_secs(1);
 
 pub struct Editor {
     pub doc: Doc,
-    /// The selected entry; never a deleted one. Set through `set_selected`.
-    selected: Option<usize>,
-    /// The step `selected` shows, so that it stays selected when undo,
-    /// redo or a reset move it to another index.
-    selected_key: Option<EntryKey>,
-    /// The doc version `selected` was last checked against.
-    selected_at: u64,
-    /// The text box contents for `selected`.
+    selection: Selection,
+    /// The text box contents for the selected entry.
     text: String,
     /// The `(entry, doc version)` `text` was loaded from.
     text_from: Option<(usize, u64)>,
@@ -56,7 +50,7 @@ pub struct Editor {
 impl Editor {
     /// Opens the editor on `doc` and starts checking its screenshots.
     pub fn new(doc: Doc, ctx: &egui::Context) -> Self {
-        let selected = doc.rows().iter().find(|r| !r.deleted).map(|r| r.entry);
+        let selection = Selection::first(&doc);
         let ocr = OcrStatus::start(ctx.clone(), doc.session_dir.clone(), &doc.raw);
         let previews = Previews::new(
             ctx.clone(),
@@ -64,13 +58,9 @@ impl Editor {
             Arc::new(doc.raw.clone()),
             ocr.cache.clone(),
         );
-        let selected_key = selected.and_then(|e| entry_key(&doc.edits, e));
-        let selected_at = doc.version();
         Editor {
             doc,
-            selected,
-            selected_key,
-            selected_at,
+            selection,
             text: String::new(),
             text_from: None,
             focus_text: false,
@@ -93,7 +83,7 @@ impl Editor {
         // committed text equals what it holds (see `sync_text`).
         self.doc.commit_pending_if_idle(Instant::now(), TYPING_IDLE);
         let rows = self.doc.rows();
-        self.follow_selection(&rows);
+        self.selection.follow(&self.doc, &rows);
         self.sync_text();
         self.sync_redacted();
         let version_at_start = self.doc.version();
@@ -161,44 +151,11 @@ impl Editor {
         }
     }
 
-    /// Undo, redo or a reset can insert, remove or shift entries: keep the
-    /// selection on the same step, wherever it now is. If that step is gone
-    /// or deleted, select the nearest one that is not.
-    fn follow_selection(&mut self, rows: &[Row]) {
-        let selectable = |i: usize| rows.get(i).is_some_and(|r| !r.deleted);
-        if self.doc.version() != self.selected_at {
-            let found = self
-                .selected_key
-                .as_ref()
-                .and_then(|k| find_entry(&self.doc.edits, k));
-            self.selected = match (found, self.selected) {
-                (Some(i), _) if selectable(i) => Some(i),
-                (Some(i), _) => nearest_selectable(rows, i),
-                (None, Some(old)) if selectable(old) => Some(old),
-                (None, Some(old)) => nearest_selectable(rows, old),
-                (None, None) => rows.iter().find(|r| !r.deleted).map(|r| r.entry),
-            };
-        }
-        if let Some(entry) = self.selected
-            && !selectable(entry)
-        {
-            self.selected = nearest_selectable(rows, entry);
-        }
-        self.set_selected(self.selected);
-    }
-
-    /// Selects `entry` and remembers which step it is.
-    fn set_selected(&mut self, entry: Option<usize>) {
-        self.selected = entry;
-        self.selected_key = entry.and_then(|e| entry_key(&self.doc.edits, e));
-        self.selected_at = self.doc.version();
-    }
-
     /// Reloads the text box when the selection or the document changed.
     /// Text equal to what the box holds is not put back, so committing what
     /// is being typed never disturbs the box.
     fn sync_text(&mut self) {
-        let Some(entry) = self.selected else {
+        let Some(entry) = self.selection.entry() else {
             self.text_from = None;
             return;
         };
@@ -224,13 +181,6 @@ impl Editor {
     fn exported_sentence(&self, entry: usize) -> Option<String> {
         let (_, sentences) = self.redacted.as_ref()?;
         sentences.get(entry)?.as_deref().map(one_line)
-    }
-
-    fn select(&mut self, entry: usize) {
-        if self.selected != Some(entry) {
-            self.doc.commit_pending();
-            self.set_selected(Some(entry));
-        }
     }
 
     fn top_bar(&mut self, ui: &mut Ui) -> bool {
@@ -313,7 +263,7 @@ impl Editor {
                     .clicked()
                     && self.doc.restore(entry)
                 {
-                    self.select(entry);
+                    self.selection.select(&mut self.doc, entry);
                 }
             },
         );
@@ -321,7 +271,7 @@ impl Editor {
 
     fn step_row(&mut self, ui: &mut Ui, row: &Row) {
         let entry = row.entry;
-        let selected = self.selected == Some(entry);
+        let selected = self.selection.entry() == Some(entry);
         let label = match row.number {
             // As exported: redacted, the way the export writes it. Text
             // being typed shows here once it is committed.
@@ -357,16 +307,16 @@ impl Editor {
         if add {
             let from = self.doc.screenshot_source(entry);
             if let Some(new) = self.doc.add_after(entry, String::new(), from) {
-                self.select(new);
+                self.selection.select(&mut self.doc, new);
                 self.focus_text = true;
             }
         } else if clicked {
-            self.select(entry);
+            self.selection.select(&mut self.doc, entry);
         }
     }
 
     fn selected_step(&mut self, ui: &mut Ui, rows: &[Row]) {
-        let Some(entry) = self.selected else {
+        let Some(entry) = self.selection.entry() else {
             ui.label(RichText::new("No step selected.").weak());
             return;
         };
@@ -425,7 +375,7 @@ impl Editor {
                 && self.doc.delete(entry)
             {
                 let next = nearest_selectable(&self.doc.rows(), entry);
-                self.set_selected(next);
+                self.selection.set(&self.doc, next);
             }
         });
 
@@ -541,19 +491,4 @@ impl Editor {
             None => {}
         }
     }
-}
-
-/// The first entry after `entry` that is not deleted, else the last one
-/// before it.
-fn nearest_selectable(rows: &[Row], entry: usize) -> Option<usize> {
-    rows.iter()
-        .skip(entry + 1)
-        .find(|r| !r.deleted)
-        .or_else(|| {
-            rows.iter()
-                .take(entry.min(rows.len()))
-                .rev()
-                .find(|r| !r.deleted)
-        })
-        .map(|r| r.entry)
 }
