@@ -29,12 +29,16 @@ pub enum RecState {
 #[derive(Debug)]
 pub struct Recorder {
     state: RecState,
+    /// The recorder's hooks came in for the current recording: a failure
+    /// after that ended a recording that ran.
+    started: bool,
 }
 
 impl Default for Recorder {
     fn default() -> Self {
         Recorder {
             state: RecState::Idle,
+            started: false,
         }
     }
 }
@@ -50,12 +54,16 @@ impl Recorder {
             return false;
         }
         self.state = RecState::Starting;
+        self.started = false;
         true
     }
 
     /// The recorder's hooks are in; `hotkey` is false if another app owns
     /// the stop hotkey. Ignored after a stop request.
     pub fn on_started(&mut self, hotkey: bool) {
+        if self.running() {
+            self.started = true;
+        }
         if self.state == RecState::Starting {
             self.state = RecState::Recording { steps: 0, hotkey };
         }
@@ -113,6 +121,9 @@ impl Recorder {
                 }
             }
             RecState::Stopping => "Saving…".to_string(),
+            RecState::Failed(reason) if self.started => format!(
+                "Recording stopped with an error: {reason}. What was recorded so far is saved."
+            ),
             RecState::Failed(reason) => format!("Recording could not start: {reason}"),
         }
     }
@@ -205,7 +216,10 @@ mod tests {
         assert!(r.request_stop());
         assert_eq!(r.label(), "Saving…");
         r.on_finished(Err("disk full".into()));
-        assert_eq!(r.label(), "Recording could not start: disk full");
+        assert_eq!(
+            r.label(),
+            "Recording stopped with an error: disk full. What was recorded so far is saved."
+        );
     }
 
     #[test]
@@ -228,6 +242,31 @@ mod tests {
         r.on_finished(Err("x".into()));
         assert_eq!(r.state(), &RecState::Failed("x".into()));
         assert_eq!(r.label(), "Recording could not start: x");
+    }
+
+    #[test]
+    fn failure_after_start_says_it_stopped() {
+        let mut r = recording(2, true);
+        r.on_finished(Err("disk full".into()));
+        assert_eq!(r.state(), &RecState::Failed("disk full".into()));
+        assert_eq!(
+            r.label(),
+            "Recording stopped with an error: disk full. What was recorded so far is saved."
+        );
+        // Also after a stop request (the final save failed).
+        let mut r = recording(1, true);
+        assert!(r.request_stop());
+        r.on_finished(Err("x".into()));
+        assert_eq!(
+            r.label(),
+            "Recording stopped with an error: x. What was recorded so far is saved."
+        );
+        // The next recording that fails before it starts says so again.
+        let mut r = recording(0, true);
+        r.on_finished(Ok(PathBuf::from("d")));
+        assert!(r.start());
+        r.on_finished(Err("y".into()));
+        assert_eq!(r.label(), "Recording could not start: y");
     }
 
     #[test]
