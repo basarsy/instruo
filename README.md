@@ -46,7 +46,8 @@ source (see [Building](#building)).
 
 ## Status
 
-Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
+Milestone 1: a Windows command-line recorder, a Word and Markdown exporter,
+and an editor (`instruo-app.exe`) to fix steps before exporting.
 
 ## Principles
 
@@ -78,8 +79,9 @@ it, or drag on its screenshot to black out an area.
   (under **⋯**) discards all edits.
 - Deleted steps stay in the list as "Deleted · Restore".
 - Only boxes you drew can be removed (click one). Black-outs found
-  automatically (email addresses, card numbers, IBANs, text found by OCR,
-  your "always black out" terms) cannot be removed in the editor.
+  automatically (email addresses, card numbers, IBANs, text found by OCR)
+  cannot be removed in the editor. To stop blacking out one of your
+  "always black out" terms, remove it in **Details**.
 - **Details** holds the title, document number, revision, author,
   Purpose, Scope and Prerequisites, plus **Always black out**: words or
   numbers to hide everywhere, such as a customer name.
@@ -257,8 +259,7 @@ powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\re
 
 ## Roadmap
 
-1. Desktop editor (Tauri): reorder, edit and re-crop steps, then export,
-   including manual redaction boxes.
+1. Editor: reorder and re-crop steps.
 2. Optional AI pass to polish wording and draft Purpose/Scope (local model
    or a configured endpoint).
 3. Voice narration with local Whisper.
