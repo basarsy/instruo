@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds instruo.exe and publishes a GitHub release
-# with it. The tag must match the instruo-cli version in apps/instruo-cli/Cargo.toml.
+# Pushing a tag such as v0.2.0 builds instruo-app.exe and instruo.exe and
+# publishes a GitHub release with them. The tag must match the instruo-cli
+# version in apps/instruo-cli/Cargo.toml.
 on:
   push:
     tags: ['v*']
@@ -19,7 +20,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
-      contents: write   # create the release and upload the binary
+      contents: write   # create the release and upload the zip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
@@ -32,13 +33,15 @@ jobs:
             exit 1
           }
       - run: cargo test --workspace --locked
-      - run: cargo build --release -p instruo-cli --locked
+      - run: cargo build --release -p instruo-cli -p instruo-app --locked
       - name: Package
         shell: pwsh
         run: |
+          # The editor at the top, for double-clicking; the command line in cli\.
           $name = "instruo-$env:GITHUB_REF_NAME-windows-x64"
-          New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/instruo.exe, README.md, LICENSE $name
+          New-Item -ItemType Directory $name, "$name/cli" | Out-Null
+          Copy-Item target/release/instruo-app.exe, README.md, LICENSE $name
+          Copy-Item target/release/instruo.exe "$name/cli"
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           # LF line ending: `sha256sum -c` reads a trailing CR as part of the file name.
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
