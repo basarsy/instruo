@@ -9,6 +9,18 @@ updates:
       # One PR for routine bumps; majors still arrive separately.
       cargo-minor-patch:
         update-types: [minor, patch]
+    # apps/instruo-app/src/gui/ctrl_alt.rs works around how egui-winit and
+    # winit handle Ctrl+Left Alt typing: upgrade these deliberately, by hand,
+    # and check that typing with Ctrl+Left Alt still works.
+    ignore:
+      - dependency-name: eframe
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: egui
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: egui-winit
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: winit
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: github-actions
     directory: /

@@ -294,7 +294,9 @@ pub fn record(
             }) => {
                 let root = screen::root_window_at(pt);
                 if let Some(w) = root
-                    && (ignored.contains(&w) || screen::process_id(w) == own_pid)
+                    && (ignored.contains(&w)
+                        || screen::process_id(w) == own_pid
+                        || crate::filter::ignored(screen::process_id(w), opts.ignore_process))
                 {
                     continue;
                 }

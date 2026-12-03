@@ -6,10 +6,11 @@ use std::{fs, process::Command};
 fn edit_without_app_fails_with_message() {
     let dir = std::env::temp_dir().join(format!("instruo-cli-edit-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
     // `cargo test` builds every workspace binary, so the original folder does
-    // contain instruo-app.exe; a lone copy does not.
-    let exe = dir.join(
+    // contain instruo-app.exe; a lone copy does not. The copy goes one folder
+    // down, because the editor is also looked for in the parent folder.
+    fs::create_dir_all(dir.join("cli")).unwrap();
+    let exe = dir.join("cli").join(
         std::path::Path::new(env!("CARGO_BIN_EXE_instruo"))
             .file_name()
             .unwrap(),
@@ -28,6 +29,10 @@ fn edit_without_app_fails_with_message() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(stderr.contains("instruo-app.exe was not found"), "{stderr}");
+    assert!(
+        stderr
+            .contains("instruo-app.exe was not found next to instruo.exe or in its parent folder"),
+        "{stderr}"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }

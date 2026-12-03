@@ -149,9 +149,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
-      - run: cargo build --release -p instruo-cli --locked
+      - run: cargo build --release -p instruo-cli -p instruo-app --locked
+      # The same layout as the release zip: the editor at the top, the
+      # command line in cli\.
+      - name: Stage the binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist/cli | Out-Null
+          Copy-Item target/release/instruo-app.exe dist
+          Copy-Item target/release/instruo.exe dist/cli
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: instruo-${{ github.sha }}-windows-x64
-          path: target/release/instruo.exe
+          path: dist
           retention-days: 30

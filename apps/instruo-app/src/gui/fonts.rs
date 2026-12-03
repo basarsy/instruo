@@ -8,13 +8,18 @@ use eframe::egui::{FontData, FontDefinitions, FontFamily};
 const UI_FONTS: [&str; 2] = ["segoeui.ttf", "arial.ttf"];
 /// Fallback for symbols the UI font lacks (e.g. `⋯`, `←`), if present.
 const SYMBOL_FONT: &str = "seguisym.ttf";
+/// Fallbacks for Chinese (Microsoft YaHei), Japanese (Yu Gothic) and Korean
+/// (Malgun Gothic) text, in this order, each if present. For a `.ttc`
+/// collection the first face is used.
+const CJK_FONTS: [&str; 3] = ["msyh.ttc", "YuGothM.ttc", "malgun.ttf"];
 
 fn fonts_dir() -> PathBuf {
     let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
     PathBuf::from(windir).join("Fonts")
 }
 
-/// Segoe UI (or Arial) for all text, with Segoe UI Symbol as a fallback.
+/// Segoe UI (or Arial) for all text, with Segoe UI Symbol and the CJK fonts
+/// as fallbacks.
 /// `None` when no UI font can be read.
 pub fn load() -> Option<FontDefinitions> {
     let dir = fonts_dir();
@@ -29,6 +34,14 @@ pub fn load() -> Option<FontDefinitions> {
         defs.font_data
             .insert("symbols".into(), Arc::new(FontData::from_owned(symbols)));
         names.push("symbols".into());
+    }
+    for file in CJK_FONTS {
+        if let Ok(bytes) = std::fs::read(dir.join(file)) {
+            let mut data = FontData::from_owned(bytes);
+            data.index = 0;
+            defs.font_data.insert(file.into(), Arc::new(data));
+            names.push(file.into());
+        }
     }
     defs.families
         .insert(FontFamily::Proportional, names.clone());

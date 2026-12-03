@@ -1,10 +1,16 @@
 //! The editor screen: toolbar and banners, the step list on the left and the
 //! selected step on the right. Every change goes through [`Doc`].
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
-use instruo_app::doc::{CHANGED_ELSEWHERE, Doc, Row, edited_index, redacted_sentences};
+use instruo_app::doc::{
+    CHANGED_ELSEWHERE, Doc, Row, Selection, drawn_boxes_for_file, edited_index, nearest_selectable,
+    redacted_sentences,
+};
 
 use super::{
     canvas::{Action, Canvas},
@@ -19,12 +25,13 @@ const CAPTION: &str = "Drag to black out an area. Click a box you drew to remove
 
 const ROW_HEIGHT: f32 = 28.0;
 const ADD_WIDTH: f32 = 120.0;
+/// Typed text is saved (as one undo step) once no key was typed for this long.
+const TYPING_IDLE: Duration = Duration::from_secs(1);
 
 pub struct Editor {
     pub doc: Doc,
-    /// The selected entry; never a deleted one.
-    selected: Option<usize>,
-    /// The text box contents for `selected`.
+    selection: Selection,
+    /// The text box contents for the selected entry.
     text: String,
     /// The `(entry, doc version)` `text` was loaded from.
     text_from: Option<(usize, u64)>,
@@ -43,7 +50,7 @@ pub struct Editor {
 impl Editor {
     /// Opens the editor on `doc` and starts checking its screenshots.
     pub fn new(doc: Doc, ctx: &egui::Context) -> Self {
-        let selected = doc.rows().iter().find(|r| !r.deleted).map(|r| r.entry);
+        let selection = Selection::first(&doc);
         let ocr = OcrStatus::start(ctx.clone(), doc.session_dir.clone(), &doc.raw);
         let previews = Previews::new(
             ctx.clone(),
@@ -53,7 +60,7 @@ impl Editor {
         );
         Editor {
             doc,
-            selected,
+            selection,
             text: String::new(),
             text_from: None,
             focus_text: false,
@@ -71,8 +78,12 @@ impl Editor {
     pub fn ui(&mut self, ui: &mut Ui) -> bool {
         self.ocr.poll();
         self.shortcuts(ui.ctx());
+        // Saves what was typed once typing pauses, so a crash loses at most
+        // the last second. The text box keeps its contents and cursor: the
+        // committed text equals what it holds (see `sync_text`).
+        self.doc.commit_pending_if_idle(Instant::now(), TYPING_IDLE);
         let rows = self.doc.rows();
-        self.keep_selection_valid(&rows);
+        self.selection.follow(&self.doc, &rows);
         self.sync_text();
         self.sync_redacted();
         let version_at_start = self.doc.version();
@@ -95,6 +106,10 @@ impl Editor {
         // change made later in it (e.g. a term saved in Details): draw again.
         if self.doc.version() != version_at_start {
             ui.ctx().request_repaint();
+        }
+        // Come back when typing has paused long enough, even without input.
+        if let Some(left) = self.doc.pending_idle_remaining(Instant::now(), TYPING_IDLE) {
+            ui.ctx().request_repaint_after(left);
         }
         if back {
             self.doc.commit_pending();
@@ -136,25 +151,20 @@ impl Editor {
         }
     }
 
-    /// Undoing an add or a reset can remove or shift entries; keep the
-    /// selection on an entry that exists and is not deleted.
-    fn keep_selection_valid(&mut self, rows: &[Row]) {
-        if let Some(entry) = self.selected
-            && rows.get(entry).is_none_or(|r| r.deleted)
-        {
-            self.selected = nearest_selectable(rows, entry);
-        }
-    }
-
     /// Reloads the text box when the selection or the document changed.
+    /// Text equal to what the box holds is not put back, so committing what
+    /// is being typed never disturbs the box.
     fn sync_text(&mut self) {
-        let Some(entry) = self.selected else {
+        let Some(entry) = self.selection.entry() else {
             self.text_from = None;
             return;
         };
         let from = (entry, self.doc.version());
         if self.text_from != Some(from) {
-            self.text = self.doc.sentence(entry).unwrap_or_default();
+            let text = self.doc.sentence(entry).unwrap_or_default();
+            if text != self.text {
+                self.text = text;
+            }
             self.text_from = Some(from);
         }
     }
@@ -171,13 +181,6 @@ impl Editor {
     fn exported_sentence(&self, entry: usize) -> Option<String> {
         let (_, sentences) = self.redacted.as_ref()?;
         sentences.get(entry)?.as_deref().map(one_line)
-    }
-
-    fn select(&mut self, entry: usize) {
-        if self.selected != Some(entry) {
-            self.doc.commit_pending();
-            self.selected = Some(entry);
-        }
     }
 
     fn top_bar(&mut self, ui: &mut Ui) -> bool {
@@ -260,7 +263,7 @@ impl Editor {
                     .clicked()
                     && self.doc.restore(entry)
                 {
-                    self.select(entry);
+                    self.selection.select(&mut self.doc, entry);
                 }
             },
         );
@@ -268,7 +271,7 @@ impl Editor {
 
     fn step_row(&mut self, ui: &mut Ui, row: &Row) {
         let entry = row.entry;
-        let selected = self.selected == Some(entry);
+        let selected = self.selection.entry() == Some(entry);
         let label = match row.number {
             // As exported: redacted, the way the export writes it. Text
             // being typed shows here once it is committed.
@@ -304,16 +307,16 @@ impl Editor {
         if add {
             let from = self.doc.screenshot_source(entry);
             if let Some(new) = self.doc.add_after(entry, String::new(), from) {
-                self.select(new);
+                self.selection.select(&mut self.doc, new);
                 self.focus_text = true;
             }
         } else if clicked {
-            self.select(entry);
+            self.selection.select(&mut self.doc, entry);
         }
     }
 
     fn selected_step(&mut self, ui: &mut Ui, rows: &[Row]) {
-        let Some(entry) = self.selected else {
+        let Some(entry) = self.selection.entry() else {
             ui.label(RichText::new("No step selected.").weak());
             return;
         };
@@ -356,9 +359,12 @@ impl Editor {
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let can_reset = self.editable() && self.doc.has_text_override(entry);
+            // Also while typing: `set_text` commits the typing first.
             if ui
-                .add_enabled(can_reset, egui::Button::new("Reset text"))
+                .add_enabled(
+                    self.doc.can_reset_text(entry),
+                    egui::Button::new("Reset text"),
+                )
                 .clicked()
             {
                 self.doc.set_text(entry, None);
@@ -368,7 +374,8 @@ impl Editor {
                 .clicked()
                 && self.doc.delete(entry)
             {
-                self.selected = nearest_selectable(&self.doc.rows(), entry);
+                let next = nearest_selectable(&self.doc.rows(), entry);
+                self.selection.set(&self.doc, next);
             }
         });
 
@@ -383,11 +390,20 @@ impl Editor {
             return;
         };
         let source = step.source.clone();
-        if self.doc.screenshot_source(entry).is_none()
-            || edited_index(&self.doc.edits, entry).is_none()
-        {
+        let Some(file) = self
+            .doc
+            .screenshot_source(entry)
+            .and_then(|i| self.doc.raw.steps[i].screenshot.as_ref())
+            .map(|s| s.file.clone())
+        else {
+            return;
+        };
+        if edited_index(&self.doc.edits, entry).is_none() {
             return;
         }
+        // Every box drawn on this screenshot, also from other steps showing
+        // it (deleted ones included): the export blacks them all out here.
+        let drawn = drawn_boxes_for_file(&self.doc.edits, &self.doc.raw, &file);
         let want = preview::Key {
             version: self.doc.version(),
             ocr_generation: self.ocr.generation,
@@ -410,10 +426,10 @@ impl Editor {
                 Outcome::Image {
                     rendered, texture, ..
                 } => {
-                    let boxes = &self.doc.edits.steps[entry].redact_boxes;
+                    let rects: Vec<_> = drawn.iter().map(|&(_, _, r)| r).collect();
                     action = self
                         .canvas
-                        .show(ui, rendered, texture, boxes, editable, !current);
+                        .show(ui, rendered, texture, &rects, editable, !current);
                     if stopped && !current {
                         ui.colored_label(ui.visuals().error_fg_color, preview::STOPPED);
                     }
@@ -438,7 +454,9 @@ impl Editor {
                 self.doc.add_box(entry, rect);
             }
             Some(Action::Remove(i)) => {
-                self.doc.remove_box(entry, i);
+                if let Some(&(owner, index, _)) = drawn.get(i) {
+                    self.doc.remove_box(owner, index);
+                }
             }
             None => {}
         }
@@ -473,19 +491,4 @@ impl Editor {
             None => {}
         }
     }
-}
-
-/// The first entry after `entry` that is not deleted, else the last one
-/// before it.
-fn nearest_selectable(rows: &[Row], entry: usize) -> Option<usize> {
-    rows.iter()
-        .skip(entry + 1)
-        .find(|r| !r.deleted)
-        .or_else(|| {
-            rows.iter()
-                .take(entry.min(rows.len()))
-                .rev()
-                .find(|r| !r.deleted)
-        })
-        .map(|r| r.entry)
 }

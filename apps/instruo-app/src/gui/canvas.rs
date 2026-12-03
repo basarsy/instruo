@@ -26,8 +26,9 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    /// Draws `rendered` scaled to fit, with `boxes` (the entry's own boxes,
-    /// screen coordinates) hoverable and removable when `editable`. When
+    /// Draws `rendered` scaled to fit, with `boxes` (every box drawn on this
+    /// screenshot, screen coordinates) hoverable and removable when
+    /// `editable`; `Action::Remove` gives an index into `boxes`. When
     /// `stale`, the boxes are also filled black, since the image may not
     /// show the newest ones yet.
     pub fn show(

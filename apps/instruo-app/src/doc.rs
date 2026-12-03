@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::Context;
@@ -92,6 +92,147 @@ pub fn redacted_sentences(doc: &Doc) -> Vec<Option<String>> {
         .collect()
 }
 
+/// Identifies an entry across changes that insert or remove entries: its
+/// source, and how many earlier entries have the same source (several added
+/// notes can share one).
+pub type EntryKey = (StepSource, usize);
+
+/// The key of `entry`, or `None` when out of range.
+pub fn entry_key(edits: &Edits, entry: usize) -> Option<EntryKey> {
+    let source = &edits.steps.get(entry)?.source;
+    let occurrence = edits.steps[..entry]
+        .iter()
+        .filter(|e| e.source == *source)
+        .count();
+    Some((source.clone(), occurrence))
+}
+
+/// The entry with `key` (see [`entry_key`]), if it still exists.
+pub fn find_entry(edits: &Edits, key: &EntryKey) -> Option<usize> {
+    let (source, occurrence) = key;
+    edits
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.source == *source)
+        .nth(*occurrence)
+        .map(|(i, _)| i)
+}
+
+/// The editor's selected entry, never a deleted one. It stays on the same
+/// step when undo, redo, a reset or an added step move it to another index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    entry: Option<usize>,
+    /// The step `entry` shows (see [`entry_key`]).
+    key: Option<EntryKey>,
+    /// The doc version `entry` was last checked against.
+    at: u64,
+}
+
+impl Selection {
+    /// The first step that is not deleted, if any.
+    pub fn first(doc: &Doc) -> Self {
+        let mut selection = Selection {
+            entry: None,
+            key: None,
+            at: 0,
+        };
+        let first = doc.rows().iter().find(|r| !r.deleted).map(|r| r.entry);
+        selection.set(doc, first);
+        selection
+    }
+
+    pub fn entry(&self) -> Option<usize> {
+        self.entry
+    }
+
+    /// Selects `entry` and remembers which step it is.
+    pub fn set(&mut self, doc: &Doc, entry: Option<usize>) {
+        self.entry = entry;
+        self.key = entry.and_then(|e| entry_key(&doc.edits, e));
+        self.at = doc.version();
+    }
+
+    /// The user picked `entry`: text being typed for another entry is
+    /// committed first. Also when `entry` is the selected index, since a
+    /// change may have put another step there (a step added just above).
+    pub fn select(&mut self, doc: &mut Doc, entry: usize) {
+        if self.entry != Some(entry) {
+            doc.commit_pending();
+        }
+        self.set(doc, Some(entry));
+    }
+
+    /// After a change to `doc` (`rows` is `doc.rows()`): back on the same
+    /// step, wherever it now is. If that step is gone or deleted, the
+    /// nearest one that is not.
+    pub fn follow(&mut self, doc: &Doc, rows: &[Row]) {
+        let selectable = |i: usize| rows.get(i).is_some_and(|r| !r.deleted);
+        let mut entry = self.entry;
+        if doc.version() != self.at {
+            let found = self.key.as_ref().and_then(|k| find_entry(&doc.edits, k));
+            entry = match (found, entry) {
+                (Some(i), _) if selectable(i) => Some(i),
+                (Some(i), _) => nearest_selectable(rows, i),
+                (None, Some(old)) if selectable(old) => Some(old),
+                (None, Some(old)) => nearest_selectable(rows, old),
+                (None, None) => rows.iter().find(|r| !r.deleted).map(|r| r.entry),
+            };
+        }
+        if let Some(e) = entry
+            && !selectable(e)
+        {
+            entry = nearest_selectable(rows, e);
+        }
+        self.set(doc, entry);
+    }
+}
+
+/// The first entry after `entry` that is not deleted, else the last one
+/// before it.
+pub fn nearest_selectable(rows: &[Row], entry: usize) -> Option<usize> {
+    rows.iter()
+        .skip(entry + 1)
+        .find(|r| !r.deleted)
+        .or_else(|| {
+            rows.iter()
+                .take(entry.min(rows.len()))
+                .rev()
+                .find(|r| !r.deleted)
+        })
+        .map(|r| r.entry)
+}
+
+/// Every box drawn on the screenshot `file`, as `(entry, index, rect)`:
+/// the boxes of all entries showing that file, deleted ones included,
+/// since the export blacks them out on every step showing it. Automatic
+/// masks are not drawn boxes and are never listed.
+pub fn drawn_boxes_for_file(edits: &Edits, raw: &Session, file: &str) -> Vec<(usize, usize, Rect)> {
+    let shows_file = |e: &StepEntry| {
+        let source = match e.source {
+            StepSource::Recorded(i) => Some(i),
+            StepSource::Added { screenshot_from } => screenshot_from,
+        };
+        source
+            .and_then(|i| raw.steps.get(i))
+            .and_then(|s| s.screenshot.as_ref())
+            .is_some_and(|s| s.file == file)
+    };
+    edits
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| shows_file(e))
+        .flat_map(|(entry, e)| {
+            e.redact_boxes
+                .iter()
+                .enumerate()
+                .map(move |(index, rect)| (entry, index, *rect))
+        })
+        .collect()
+}
+
 /// Size and modification time of a file, to notice changes made elsewhere.
 type FileStamp = (u64, Option<SystemTime>);
 
@@ -115,6 +256,8 @@ pub struct Doc {
     undo: VecDeque<Edits>,
     redo: Vec<Edits>,
     pending: Option<(usize, String)>,
+    /// When the pending text was last changed.
+    last_typed: Option<Instant>,
     version: u64,
     /// `edits.json` as this Doc last read or wrote it.
     on_disk: Option<FileStamp>,
@@ -143,6 +286,7 @@ impl Doc {
             undo: VecDeque::new(),
             redo: Vec::new(),
             pending: None,
+            last_typed: None,
             version: 0,
             on_disk,
         })
@@ -209,6 +353,18 @@ impl Doc {
             .steps
             .get(entry)
             .is_some_and(|e| matches!(e.source, StepSource::Recorded(_)) && e.text.is_some())
+    }
+
+    /// Whether "Reset text" applies to `entry`: a recorded step whose
+    /// sentence was replaced, or is being typed over right now.
+    pub fn can_reset_text(&self, entry: usize) -> bool {
+        let typing = self.pending.as_ref().is_some_and(|(p, _)| *p == entry)
+            && self
+                .edits
+                .steps
+                .get(entry)
+                .is_some_and(|e| matches!(e.source, StepSource::Recorded(_)));
+        self.read_only.is_none() && (typing || self.has_text_override(entry))
     }
 
     /// The recorded step whose screenshot `entry` shows, if any.
@@ -395,6 +551,7 @@ impl Doc {
             undo: VecDeque::new(),
             redo: Vec::new(),
             pending: None,
+            last_typed: None,
             version: self.version,
             on_disk: self.on_disk,
         }
@@ -414,6 +571,11 @@ impl Doc {
 
     /// Stores text being typed without saving or creating an undo step.
     pub fn set_pending_text(&mut self, entry: usize, text: String) {
+        self.set_pending_text_at(entry, text, Instant::now());
+    }
+
+    /// [`Doc::set_pending_text`], typed at `now`.
+    pub fn set_pending_text_at(&mut self, entry: usize, text: String, now: Instant) {
         if self.read_only.is_some() {
             return;
         }
@@ -421,18 +583,43 @@ impl Doc {
             self.commit_pending();
         }
         self.pending = Some((entry, text));
+        self.last_typed = Some(now);
     }
 
-    /// Turns pending text into one `set_text`.
+    /// Turns pending text into one `set_text`. Text equal to what the entry
+    /// already has changes nothing (false, no undo step).
     pub fn commit_pending(&mut self) -> bool {
+        self.last_typed = None;
         let Some((entry, text)) = self.pending.take() else {
             return false;
         };
-        self.change_now(|e| {
-            Self::entry_mut(e, entry)
-                .map(|s| s.text = Some(text))
-                .is_some()
+        self.change_now(|e| match Self::entry_mut(e, entry) {
+            Some(s) if s.text.as_deref() != Some(text.as_str()) => {
+                s.text = Some(text);
+                true
+            }
+            _ => false,
         })
+    }
+
+    /// How long until pending text has been left alone for `idle`; `None`
+    /// when no text is pending.
+    pub fn pending_idle_remaining(&self, now: Instant, idle: Duration) -> Option<Duration> {
+        self.pending.as_ref()?;
+        let since = self
+            .last_typed
+            .map_or(idle, |t| now.saturating_duration_since(t));
+        Some(idle.saturating_sub(since))
+    }
+
+    /// Commits pending text once nothing was typed for `idle`, so a typing
+    /// burst becomes one undo step and is saved even if the app then
+    /// crashes. True when text was committed.
+    pub fn commit_pending_if_idle(&mut self, now: Instant, idle: Duration) -> bool {
+        match self.pending_idle_remaining(now, idle) {
+            Some(left) if left.is_zero() => self.commit_pending(),
+            _ => false,
+        }
     }
 
     /// Called on close.
@@ -484,7 +671,11 @@ mod tests {
         Action, MouseButton, Point, Session, Step, Timestamp, WindowInfo,
         edits::{EDITS_FILE, Edits, StepSource},
     };
-    use std::{fs, path::PathBuf};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{Duration, Instant},
+    };
 
     fn temp_session(name: &str) -> PathBuf {
         let dir =
@@ -1014,6 +1205,222 @@ mod tests {
         assert_eq!(doc.version(), version);
         assert!(doc.undo());
         assert!(!doc.can_undo(), "the repeated set_text pushed an undo step");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pending_text_commits_after_idle() {
+        let dir = temp_session("idle");
+        let mut doc = Doc::open(&dir).unwrap();
+        let idle = Duration::from_secs(1);
+        let t0 = Instant::now();
+        assert!(!doc.commit_pending_if_idle(t0, idle), "nothing pending");
+        doc.set_pending_text_at(0, "Open **Suppliers**".into(), t0);
+        assert!(!doc.commit_pending_if_idle(t0 + Duration::from_millis(500), idle));
+        assert!(doc.edits.steps[0].text.is_none());
+        assert!(!dir.join(EDITS_FILE).exists());
+        assert_eq!(
+            doc.pending_idle_remaining(t0 + Duration::from_millis(500), idle),
+            Some(Duration::from_millis(500))
+        );
+        assert!(doc.commit_pending_if_idle(t0 + Duration::from_millis(1100), idle));
+        assert_eq!(
+            doc.edits.steps[0].text.as_deref(),
+            Some("Open **Suppliers**")
+        );
+        let loaded = Edits::load(&dir, &doc.raw).unwrap();
+        assert_eq!(loaded.steps[0].text.as_deref(), Some("Open **Suppliers**"));
+        assert_eq!(doc.pending_idle_remaining(t0, idle), None);
+        assert!(!doc.commit_pending_if_idle(t0 + Duration::from_secs(5), idle));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn typing_burst_is_one_undo_step() {
+        let dir = temp_session("burst");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.set_text(0, Some("Before".into())));
+        let idle = Duration::from_secs(1);
+        let t0 = Instant::now();
+        doc.set_pending_text_at(0, "B".into(), t0);
+        doc.set_pending_text_at(0, "Be".into(), t0 + Duration::from_millis(400));
+        doc.set_pending_text_at(0, "Bef".into(), t0 + Duration::from_millis(800));
+        // Each key restarts the wait: 1.1 s after the first, not yet idle.
+        assert!(!doc.commit_pending_if_idle(t0 + Duration::from_millis(1100), idle));
+        assert!(doc.commit_pending_if_idle(t0 + Duration::from_millis(1800), idle));
+        assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Bef"));
+        assert!(doc.undo());
+        assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Before"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn committing_unchanged_text_adds_no_undo_step() {
+        let dir = temp_session("same-text");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.set_text(0, Some("Same".into())));
+        let version = doc.version();
+        doc.set_pending_text(0, "Same".into());
+        assert!(!doc.commit_pending());
+        assert_eq!(doc.version(), version);
+        assert!(doc.undo());
+        assert!(!doc.can_undo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reset_text_is_possible_while_typing() {
+        let dir = temp_session("reset-typing");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(!doc.can_reset_text(0));
+        doc.set_pending_text(0, "Typed".into());
+        assert!(doc.can_reset_text(0));
+        assert!(!doc.can_reset_text(1));
+        // One click: the typing is committed, then the text is reset.
+        assert!(doc.set_text(0, None));
+        assert_eq!(doc.edits.steps[0].text, None);
+        assert!(!doc.can_reset_text(0));
+        assert!(doc.undo());
+        assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Typed"));
+        // An added step's text is not an override.
+        assert_eq!(doc.add_after(0, String::new(), None), Some(1));
+        doc.set_pending_text(1, "Note".into());
+        assert!(!doc.can_reset_text(1));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn selection_follows_step_after_undo() {
+        let dir = temp_session("follow");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.add_after(0, "Note".into(), None), Some(1));
+        // Select recorded step 2, now at entry 3.
+        let key = entry_key(&doc.edits, 3).unwrap();
+        assert_eq!(key, (StepSource::Recorded(2), 0));
+        assert_eq!(find_entry(&doc.edits, &key), Some(3));
+        assert!(doc.undo());
+        assert_eq!(find_entry(&doc.edits, &key), Some(2));
+        assert!(doc.redo());
+        assert_eq!(find_entry(&doc.edits, &key), Some(3));
+        // The added note no longer exists after undo.
+        let note = entry_key(&doc.edits, 1).unwrap();
+        assert!(doc.undo());
+        assert_eq!(find_entry(&doc.edits, &note), None);
+        assert_eq!(entry_key(&doc.edits, 9), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// "+ Add step here" on the step just above the selected one: the new
+    /// step takes the selected index, and must be the one selected (and
+    /// typed into), not the step pushed down by it.
+    #[test]
+    fn adding_a_step_above_the_selection_selects_the_new_step() {
+        let dir = temp_session("add-above");
+        let mut doc = Doc::open(&dir).unwrap();
+        let mut selection = Selection::first(&doc);
+        selection.select(&mut doc, 1);
+        doc.set_pending_text(1, "Typed".into());
+        let new = doc.add_after(0, String::new(), None).unwrap();
+        assert_eq!(new, 1);
+        selection.select(&mut doc, new);
+        // The next frame.
+        selection.follow(&doc, &doc.rows());
+        assert_eq!(selection.entry(), Some(1));
+        assert_eq!(
+            entry_key(&doc.edits, 1).unwrap().0,
+            StepSource::Added {
+                screenshot_from: None
+            }
+        );
+        // The typing went to the step it was typed for.
+        assert_eq!(doc.edits.steps[2].text.as_deref(), Some("Typed"));
+        // And it stays on the new step through later changes.
+        assert!(doc.set_text(3, Some("Later".into())));
+        selection.follow(&doc, &doc.rows());
+        assert_eq!(selection.entry(), Some(1));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn selection_moves_off_a_deleted_step() {
+        let dir = temp_session("select-deleted");
+        let mut doc = Doc::open(&dir).unwrap();
+        let mut selection = Selection::first(&doc);
+        assert_eq!(selection.entry(), Some(0));
+        selection.select(&mut doc, 2);
+        assert!(doc.delete(2));
+        selection.follow(&doc, &doc.rows());
+        assert_eq!(selection.entry(), Some(1));
+        assert!(doc.undo());
+        selection.follow(&doc, &doc.rows());
+        assert_eq!(selection.entry(), Some(1));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn find_entry_tells_apart_notes_with_the_same_source() {
+        let dir = temp_session("dupes");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.add_after(0, "First".into(), None), Some(1));
+        assert_eq!(doc.add_after(2, "Second".into(), None), Some(3));
+        let added = StepSource::Added {
+            screenshot_from: None,
+        };
+        let second = entry_key(&doc.edits, 3).unwrap();
+        assert_eq!(second, (added.clone(), 1));
+        assert_eq!(find_entry(&doc.edits, &(added.clone(), 0)), Some(1));
+        assert_eq!(find_entry(&doc.edits, &second), Some(3));
+        assert_eq!(find_entry(&doc.edits, &(added, 2)), None);
+        // Undoing the second note leaves only the first.
+        assert!(doc.undo());
+        assert_eq!(find_entry(&doc.edits, &second), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drawn_boxes_for_shared_file() {
+        let dir = temp_session("shared-boxes");
+        let mut s = Session::load(&dir).unwrap();
+        let shot = |file: &str| instruo_core::Screenshot {
+            file: file.into(),
+            origin: Point { x: 0, y: 0 },
+            width: 4,
+            height: 4,
+        };
+        s.steps[1].screenshot = Some(shot("shots/0002.png"));
+        s.steps[2].screenshot = Some(shot("shots/0003.png"));
+        s.save(&dir).unwrap();
+        let mut doc = Doc::open(&dir).unwrap();
+        let r = |n: i32| Rect {
+            left: n,
+            top: n,
+            right: n + 1,
+            bottom: n + 1,
+        };
+        // Entries: 0 rec, 1 rec (0002), 2 note from 1 (0002), 3 note from 1
+        // (0002, deleted), 4 rec (0003).
+        assert_eq!(doc.add_after(1, "Note".into(), Some(1)), Some(2));
+        assert_eq!(doc.add_after(2, "Gone".into(), Some(1)), Some(3));
+        assert!(doc.add_box(2, r(10)));
+        assert!(doc.add_box(3, r(20)));
+        assert!(doc.add_box(3, r(30)));
+        assert!(doc.delete(3));
+        assert!(doc.add_box(4, r(40)));
+        assert_eq!(
+            drawn_boxes_for_file(&doc.edits, &doc.raw, "shots/0002.png"),
+            vec![(2, 0, r(10)), (3, 0, r(20)), (3, 1, r(30))]
+        );
+        assert_eq!(
+            drawn_boxes_for_file(&doc.edits, &doc.raw, "shots/0003.png"),
+            vec![(4, 0, r(40))]
+        );
+        assert!(drawn_boxes_for_file(&doc.edits, &doc.raw, "shots/0009.png").is_empty());
+        // Removing goes to the owner, deleted or not.
+        assert!(doc.remove_box(3, 0));
+        assert_eq!(
+            drawn_boxes_for_file(&doc.edits, &doc.raw, "shots/0002.png"),
+            vec![(2, 0, r(10)), (3, 0, r(30))]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

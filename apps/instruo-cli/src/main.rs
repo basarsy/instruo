@@ -82,7 +82,7 @@ enum Command {
         #[arg(long)]
         ignore_edits: bool,
     },
-    /// Open a recording in the editor (instruo-app.exe next to instruo.exe).
+    /// Open a recording in the editor (instruo-app.exe, next to instruo.exe or one folder up).
     Edit {
         /// Session directory (contains session.json).
         session: PathBuf,
@@ -307,6 +307,7 @@ fn record(
         title,
         duration,
         max_clicks,
+        ignore_process: None,
     };
     let mut n = 0usize;
     let session = instruo_capture::record(opts, stop, |ev| match ev {
@@ -380,17 +381,26 @@ fn export(
 fn edit(session_dir: &Path) -> Result<()> {
     Session::load(session_dir)
         .with_context(|| format!("loading session from {}", session_dir.display()))?;
-    let app = std::env::current_exe()
-        .context("locating instruo.exe")?
-        .with_file_name("instruo-app.exe");
-    if !app.is_file() {
-        bail!("instruo-app.exe was not found next to instruo.exe");
-    }
+    let exe = std::env::current_exe().context("locating instruo.exe")?;
+    let Some(app) = find_app(&exe) else {
+        bail!("instruo-app.exe was not found next to instruo.exe or in its parent folder");
+    };
     std::process::Command::new(&app)
         .arg(session_dir)
         .spawn()
         .with_context(|| format!("starting {}", app.display()))?;
     Ok(())
+}
+
+/// Finds `instruo-app.exe` for the `instruo.exe` at `exe`: next to it, or in
+/// the parent folder (the release zip keeps `instruo.exe` in `cli\`).
+fn find_app(exe: &Path) -> Option<PathBuf> {
+    let folder = exe.parent()?;
+    [Some(folder), folder.parent()]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join("instruo-app.exe"))
+        .find(|app| app.is_file())
 }
 
 fn show(session_dir: &Path, ignore_edits: bool) -> Result<()> {
@@ -408,4 +418,46 @@ fn show(session_dir: &Path, ignore_edits: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// A fresh folder with an `instruo.exe` (an empty file) in `cli\`.
+    fn layout(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("instruo-cli-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("cli")).unwrap();
+        let exe = dir.join("cli").join("instruo.exe");
+        fs::write(&exe, b"").unwrap();
+        (dir, exe)
+    }
+
+    #[test]
+    fn find_app_in_parent_folder() {
+        let (dir, exe) = layout("find-parent");
+        fs::write(dir.join("instruo-app.exe"), b"").unwrap();
+        assert_eq!(find_app(&exe), Some(dir.join("instruo-app.exe")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn find_app_next_to_exe() {
+        let (dir, exe) = layout("find-next");
+        fs::write(dir.join("instruo-app.exe"), b"").unwrap();
+        let next_to = dir.join("cli").join("instruo-app.exe");
+        fs::write(&next_to, b"").unwrap();
+        assert_eq!(find_app(&exe), Some(next_to));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn find_app_none() {
+        let (dir, exe) = layout("find-none");
+        assert_eq!(find_app(&exe), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

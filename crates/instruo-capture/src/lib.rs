@@ -32,6 +32,11 @@ pub struct RecordOptions {
     pub duration: Option<Duration>,
     /// Stop automatically after this many recorded clicks.
     pub max_clicks: Option<usize>,
+    /// Clicks on windows of this process id are dropped before any work is
+    /// done for them: no step, screenshot or field sampling, and they do not
+    /// count toward `max_clicks`. The editor passes its own pid so its
+    /// recording bar never becomes a step.
+    pub ignore_process: Option<u32>,
 }
 
 /// Set to `true` from any thread (e.g. a Ctrl+C handler) to end recording.
@@ -50,6 +55,8 @@ pub enum RecorderEvent<'a> {
     /// Per-click timing, only when `INSTRUO_TRACE_TIMING` is set.
     Trace(String),
 }
+
+mod filter;
 
 #[cfg(windows)]
 mod win;

@@ -1,6 +1,6 @@
 [package]
 name = "instruo-export"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 repository.workspace = true
 license.workspace = true
@@ -14,4 +14,4 @@ anyhow = "1.0.105"
 docx-rs = "0.4.22"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 imageproc = { version = "0.27.0", default-features = false }
-instruo-core = { version = "0.1.0", path = "../instruo-core" }
+instruo-core = { version = "0.2.0", path = "../instruo-core" }
