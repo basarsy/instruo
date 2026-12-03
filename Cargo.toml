@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/instruo-core", "crates/instruo-capture", "crates/instruo-export", "apps/instruo-cli"]
+members = ["crates/instruo-core", "crates/instruo-capture", "crates/instruo-export", "apps/instruo-cli", "apps/instruo-app"]
 
 [workspace.package]
 edition = "2024"

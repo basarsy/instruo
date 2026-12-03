@@ -40,6 +40,8 @@ allow = [
     "0BSD",
     "Unicode-3.0",
     "Unlicense",
+    # ISC: libloading (via wgpu), MIT-equivalent.
+    "ISC",
 ]
 confidence-threshold = 0.9
 exceptions = []

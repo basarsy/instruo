@@ -1,0 +1,497 @@
+//! The editor's document: the recording plus its edits, with undo and autosave.
+//! The GUI holds no edit logic; every change goes through `Doc`. The
+//! recording (`session.json`, screenshots) is never modified, and `edits.json`
+//! is written only through `Edits::save`.
+
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
+
+use anyhow::Context;
+use instruo_core::{
+    Rect, Session,
+    edits::{DocumentInfo, Edits, StepEntry, StepSource},
+};
+
+/// Most undo steps kept; the oldest is dropped beyond this.
+const UNDO_LIMIT: usize = 200;
+
+/// One entry as the editor lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub entry: usize,
+    /// Step number among shown entries (from 1); `None` when not shown.
+    pub number: Option<usize>,
+    pub deleted: bool,
+}
+
+pub struct Doc {
+    pub session_dir: PathBuf,
+    pub raw: Session,
+    pub edits: Edits,
+    /// Why editing is disabled (`edits.json` couldn't be loaded or applied).
+    pub read_only: Option<String>,
+    pub save_error: Option<String>,
+    undo: VecDeque<Edits>,
+    redo: Vec<Edits>,
+    pending: Option<(usize, String)>,
+    version: u64,
+}
+
+impl Doc {
+    pub fn open(session_dir: &Path) -> anyhow::Result<Doc> {
+        let raw = Session::load(session_dir)
+            .with_context(|| format!("can't open the recording in {}", session_dir.display()))?;
+        let loaded = Edits::load(session_dir, &raw)
+            .map_err(|e| e.to_string())
+            .and_then(|e| e.validate(&raw).map(|()| e).map_err(|e| e.to_string()));
+        let (edits, read_only) = match loaded {
+            Ok(edits) => (edits, None),
+            Err(reason) => (Edits::for_session(&raw), Some(reason)),
+        };
+        Ok(Doc {
+            session_dir: session_dir.to_path_buf(),
+            raw,
+            edits,
+            read_only,
+            save_error: None,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            pending: None,
+            version: 0,
+        })
+    }
+
+    /// Increments on every in-memory change.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn rows(&self) -> Vec<Row> {
+        let mut next = 1;
+        self.edits
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(entry, e)| {
+                let number = e.is_shown().then(|| {
+                    next += 1;
+                    next - 1
+                });
+                Row {
+                    entry,
+                    number,
+                    deleted: e.deleted,
+                }
+            })
+            .collect()
+    }
+
+    fn save(&mut self) {
+        match self.edits.save(&self.session_dir) {
+            Ok(()) => self.save_error = None,
+            Err(e) => self.save_error = Some(format!("Changes can't be saved: {e}")),
+        }
+    }
+
+    /// Runs one change as a single undo step, after committing pending text.
+    /// `f` returns false to reject it (nothing changes then).
+    fn change(&mut self, f: impl FnOnce(&mut Edits) -> bool) -> bool {
+        if self.read_only.is_some() {
+            return false;
+        }
+        self.commit_pending();
+        self.change_now(f)
+    }
+
+    fn change_now(&mut self, f: impl FnOnce(&mut Edits) -> bool) -> bool {
+        if self.read_only.is_some() {
+            return false;
+        }
+        let before = self.edits.clone();
+        if !f(&mut self.edits) {
+            self.edits = before;
+            return false;
+        }
+        if self.undo.len() == UNDO_LIMIT {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(before);
+        self.redo.clear();
+        self.version += 1;
+        self.save();
+        true
+    }
+
+    fn entry_mut(edits: &mut Edits, entry: usize) -> Option<&mut StepEntry> {
+        edits.steps.get_mut(entry)
+    }
+
+    pub fn set_text(&mut self, entry: usize, text: Option<String>) -> bool {
+        self.change(|e| Self::entry_mut(e, entry).map(|s| s.text = text).is_some())
+    }
+
+    pub fn delete(&mut self, entry: usize) -> bool {
+        self.change(|e| {
+            Self::entry_mut(e, entry)
+                .map(|s| s.deleted = true)
+                .is_some()
+        })
+    }
+
+    pub fn restore(&mut self, entry: usize) -> bool {
+        self.change(|e| {
+            Self::entry_mut(e, entry)
+                .map(|s| s.deleted = false)
+                .is_some()
+        })
+    }
+
+    /// Inserts an added step right after `entry`; returns its index.
+    pub fn add_after(
+        &mut self,
+        entry: usize,
+        text: String,
+        screenshot_from: Option<usize>,
+    ) -> Option<usize> {
+        let index = entry + 1;
+        let ok = self.change(|e| {
+            if entry >= e.steps.len() {
+                return false;
+            }
+            e.steps.insert(
+                index,
+                StepEntry {
+                    source: StepSource::Added { screenshot_from },
+                    deleted: false,
+                    text: Some(text),
+                    redact_boxes: Vec::new(),
+                },
+            );
+            true
+        });
+        ok.then_some(index)
+    }
+
+    pub fn add_box(&mut self, entry: usize, rect: Rect) -> bool {
+        self.change(|e| {
+            Self::entry_mut(e, entry)
+                .map(|s| s.redact_boxes.push(rect))
+                .is_some()
+        })
+    }
+
+    pub fn remove_box(&mut self, entry: usize, index: usize) -> bool {
+        self.change(|e| match Self::entry_mut(e, entry) {
+            Some(s) if index < s.redact_boxes.len() => {
+                s.redact_boxes.remove(index);
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub fn set_document(&mut self, info: DocumentInfo) -> bool {
+        self.change(|e| {
+            e.document = info;
+            true
+        })
+    }
+
+    pub fn set_terms(&mut self, terms: Vec<String>) -> bool {
+        self.change(|e| {
+            e.redaction.always_black_out = terms;
+            true
+        })
+    }
+
+    pub fn reset_to_recording(&mut self) -> bool {
+        let fresh = Edits::for_session(&self.raw);
+        self.change(|e| {
+            *e = fresh;
+            true
+        })
+    }
+
+    /// Stores text being typed without saving or creating an undo step.
+    pub fn set_pending_text(&mut self, entry: usize, text: String) {
+        if self.read_only.is_some() {
+            return;
+        }
+        if self.pending.as_ref().is_some_and(|(p, _)| *p != entry) {
+            self.commit_pending();
+        }
+        self.pending = Some((entry, text));
+    }
+
+    /// Turns pending text into one `set_text`.
+    pub fn commit_pending(&mut self) -> bool {
+        let Some((entry, text)) = self.pending.take() else {
+            return false;
+        };
+        self.change_now(|e| {
+            Self::entry_mut(e, entry)
+                .map(|s| s.text = Some(text))
+                .is_some()
+        })
+    }
+
+    /// Called on close.
+    pub fn flush_pending(&mut self) {
+        self.commit_pending();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if self.read_only.is_some() {
+            return false;
+        }
+        self.commit_pending();
+        let Some(prev) = self.undo.pop_back() else {
+            return false;
+        };
+        let current = std::mem::replace(&mut self.edits, prev);
+        self.redo.push(current);
+        self.version += 1;
+        self.save();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if self.read_only.is_some() {
+            return false;
+        }
+        self.commit_pending();
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        let current = std::mem::replace(&mut self.edits, next);
+        self.undo.push_back(current);
+        self.version += 1;
+        self.save();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instruo_core::{
+        Action, MouseButton, Point, Session, Step, Timestamp, WindowInfo,
+        edits::{EDITS_FILE, Edits, StepSource},
+    };
+    use std::{fs, path::PathBuf};
+
+    fn temp_session(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("instruo-app-doc-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::new("t", Timestamp::UNIX_EPOCH);
+        for i in 0..3 {
+            s.steps.push(Step {
+                at_ms: i * 100,
+                action: Action::Click {
+                    button: MouseButton::Left,
+                },
+                point: Some(Point { x: 1, y: 1 }),
+                element: None,
+                window: WindowInfo::default(),
+                screenshot: None,
+                text: None,
+                manual_redactions: Vec::new(),
+            });
+        }
+        s.save(&dir).unwrap();
+        dir
+    }
+
+    fn numbers(doc: &Doc) -> Vec<Option<usize>> {
+        doc.rows().iter().map(|r| r.number).collect()
+    }
+
+    #[test]
+    fn rows_number_only_shown_steps() {
+        let dir = temp_session("rows");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.delete(1));
+        assert_eq!(numbers(&doc), vec![Some(1), None, Some(2)]);
+        assert!(doc.rows()[1].deleted);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn blank_added_row_has_no_number() {
+        let dir = temp_session("blank");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.add_after(0, String::new(), None), Some(1));
+        assert_eq!(numbers(&doc), vec![Some(1), None, Some(2), Some(3)]);
+        assert!(!doc.rows()[1].deleted);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn delete_then_restore_round_trips_file() {
+        let dir = temp_session("restore");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.delete(1));
+        assert!(doc.restore(1));
+        let reference = temp_session("restore-ref");
+        Edits::for_session(&doc.raw).save(&reference).unwrap();
+        assert_eq!(
+            fs::read(dir.join(EDITS_FILE)).unwrap(),
+            fs::read(reference.join(EDITS_FILE)).unwrap()
+        );
+        fs::remove_dir_all(&reference).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn undo_redo() {
+        let dir = temp_session("undo");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.version(), 0);
+        assert!(doc.set_text(0, Some("hi".into())));
+        assert_eq!(doc.version(), 1);
+        assert!(doc.undo());
+        assert_eq!(doc.edits.steps[0].text, None);
+        assert_eq!(doc.version(), 2);
+        assert_eq!(Edits::load(&dir, &doc.raw).unwrap(), doc.edits);
+        assert!(doc.redo());
+        assert_eq!(doc.edits.steps[0].text.as_deref(), Some("hi"));
+        assert_eq!(Edits::load(&dir, &doc.raw).unwrap(), doc.edits);
+        assert!(!doc.redo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn new_mutation_clears_redo() {
+        let dir = temp_session("clearredo");
+        let mut doc = Doc::open(&dir).unwrap();
+        doc.set_text(0, Some("a".into()));
+        doc.undo();
+        doc.delete(2);
+        assert!(!doc.redo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn undo_history_is_capped() {
+        let dir = temp_session("cap");
+        let mut doc = Doc::open(&dir).unwrap();
+        for i in 0..205 {
+            assert!(doc.set_text(0, Some(format!("t{i}"))));
+        }
+        for _ in 0..200 {
+            assert!(doc.undo());
+        }
+        assert!(!doc.undo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flush_pending_saves_uncommitted_text() {
+        let dir = temp_session("flush");
+        let mut doc = Doc::open(&dir).unwrap();
+        doc.set_pending_text(0, "Open **Suppliers**".into());
+        doc.flush_pending();
+        let loaded = Edits::load(&dir, &doc.raw).unwrap();
+        assert_eq!(loaded.steps[0].text.as_deref(), Some("Open **Suppliers**"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn typing_is_one_undo_step() {
+        let dir = temp_session("typing");
+        let mut doc = Doc::open(&dir).unwrap();
+        doc.set_pending_text(0, "O".into());
+        doc.set_pending_text(0, "Op".into());
+        doc.set_pending_text(0, "Ope".into());
+        assert!(doc.commit_pending());
+        assert!(!doc.commit_pending());
+        assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Ope"));
+        assert!(doc.undo());
+        assert_eq!(doc.edits.steps[0].text, None);
+        assert!(!doc.undo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_edits_open_read_only_and_file_untouched() {
+        let dir = temp_session("corrupt");
+        fs::write(dir.join(EDITS_FILE), "{").unwrap();
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.read_only.is_some());
+        assert!(!doc.delete(0));
+        doc.set_pending_text(0, "x".into());
+        assert!(!doc.commit_pending());
+        assert!(!doc.undo() && !doc.redo());
+        assert_eq!(fs::read(dir.join(EDITS_FILE)).unwrap(), b"{");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_edits_open_read_only() {
+        let dir = temp_session("invalid");
+        let mut edits = Edits::for_session(&Session::load(&dir).unwrap());
+        edits.steps.pop();
+        edits.save(&dir).unwrap();
+        let doc = Doc::open(&dir).unwrap();
+        assert!(doc.read_only.is_some());
+        assert_eq!(doc.edits.steps.len(), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_session_is_an_error() {
+        let dir = temp_session("nosession");
+        fs::remove_file(dir.join("session.json")).unwrap();
+        assert!(Doc::open(&dir).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_failure_keeps_edits_and_reports_error() {
+        let dir = temp_session("savefail");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.read_only.is_none());
+        // A directory in place of edits.json makes the rename fail.
+        fs::create_dir(dir.join(EDITS_FILE)).unwrap();
+        assert!(doc.delete(0));
+        assert!(doc.edits.steps[0].deleted);
+        assert!(
+            doc.save_error
+                .as_deref()
+                .unwrap()
+                .starts_with("Changes can't be saved: ")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn add_after_inserts_note() {
+        let dir = temp_session("add");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.add_after(0, "Press **Tab**.".into(), Some(0)), Some(1));
+        assert_eq!(
+            doc.edits.steps[1].source,
+            StepSource::Added {
+                screenshot_from: Some(0)
+            }
+        );
+        assert_eq!(numbers(&doc), vec![Some(1), Some(2), Some(3), Some(4)]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn out_of_range_is_a_no_op() {
+        let dir = temp_session("range");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(!doc.delete(9));
+        assert!(!doc.set_text(9, None));
+        assert!(!doc.remove_box(0, 0));
+        assert_eq!(doc.add_after(9, "x".into(), None), None);
+        assert_eq!(doc.version(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

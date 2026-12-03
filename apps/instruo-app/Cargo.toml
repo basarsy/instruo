@@ -1,0 +1,27 @@
+[package]
+name = "instruo-app"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "instruo-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+instruo-core = { version = "0.1.0", path = "../../crates/instruo-core" }
+instruo-export = { version = "0.1.0", path = "../../crates/instruo-export" }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "wgpu"] }
+instruo-capture = { version = "0.1.0", path = "../../crates/instruo-capture" }
+rfd = { version = "0.18.0", default-features = false }
