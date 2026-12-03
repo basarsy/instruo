@@ -3,12 +3,14 @@
 Formerly `sop-recorder`.
 
 Do a task on your computer once and get a step-by-step work instruction
-(SOP) with annotated screenshots.
+(SOP) with annotated screenshots. Record the task, fix the steps and
+export a Word document, all in one window, without a terminal.
 
-```
-instruo record --title "Submit a change request"     # do the task, then Ctrl+Shift+F9
-instruo export <session-dir> --doc-number WI-QA-0042 --revision A --author "J. Doe"
-```
+**Start here:** download the zip from
+[Releases](https://github.com/basarsy/instruo/releases), unzip it and
+double-click `instruo-app.exe`.
+
+A [command-line tool](#command-line) is included for scripting.
 
 ## What you get
 
@@ -39,19 +41,35 @@ screenshot (see [Redaction](#redaction)).
 
 ## Install
 
-Download `instruo-<version>-windows-x64.zip` from
-[Releases](https://github.com/basarsy/instruo/releases), unzip it and
-run `instruo.exe` from a terminal. Windows 10 or 11, x64. Or build it from
-source (see [Building](#building)).
+Download `instruo-v0.2.0-windows-x64.zip` (the version changes with each
+release) from [Releases](https://github.com/basarsy/instruo/releases),
+with its `.zip.sha256` checksum, and unzip it anywhere. It contains:
+
+```
+instruo-v0.2.0-windows-x64\
+  instruo-app.exe     the app: double-click it
+  README.md
+  LICENSE
+  cli\
+    instruo.exe       the command line, for scripting
+```
+
+Windows 10 or 11, x64. There is no installer and no admin rights are
+needed. Each program is a single file; delete the folder to remove it.
+Recordings stay in `%LOCALAPPDATA%\instruo\sessions\` until you delete
+them.
+
+To build it from source instead, see [Building](#building).
 
 ## Status
 
-Milestone 1: a Windows command-line recorder, a Word and Markdown exporter,
-and an editor (`instruo-app.exe`) to fix steps before exporting.
+Version 0.2.0. The editor is complete (parts 1 to 3): record, fix the
+steps and export from the app. The command line records and exports the
+same recordings.
 
 ## Principles
 
-- **Local only.** Sessions are written to `%LOCALAPPDATA%\instruo\sessions\`.
+- **Local only.** Recordings are saved in `%LOCALAPPDATA%\instruo\sessions\`.
   Nothing is uploaded. AI rewording, if it is ever added, will be optional
   and pluggable (a local model or an endpoint the user configures).
 - **No keyboard hook.** Only mouse clicks are hooked. Typed text is
@@ -68,38 +86,89 @@ and an editor (`instruo-app.exe`) to fix steps before exporting.
 
 ## The editor
 
-Open `instruo-app.exe` and pick a recording, or run
-`instruo edit <session>`. The left side lists the steps as they will be
-exported. Click a step to change its sentence, delete it, add a step after
-it, or drag on its screenshot to black out an area.
+`instruo-app.exe` opens on a list of your recordings.
 
-Until the next release, `instruo-app.exe` is built from source
-(`cargo build --release -p instruo-app`): the current release zip contains
-only `instruo.exe`.
+**Record**
 
-- Edits save automatically to `edits.json` in the recording's folder.
-  There is no Save button. Undo and redo (Ctrl+Z, Ctrl+Y) cover every
-  edit. The recording itself is never changed: **Reset to recording**
-  (under **⋯**) discards all edits.
-- Deleted steps stay in the list as "Deleted · Restore".
-- Only boxes you drew can be removed (click one). Black-outs found
-  automatically (email addresses, card numbers, IBANs, text found by OCR)
-  cannot be removed in the editor. To stop blacking out one of your
-  "always black out" terms, remove it in **Details**.
-- **Details** holds the title, document number, revision, author,
-  Purpose, Scope and Prerequisites, plus **Always black out**: words or
-  numbers to hide everywhere, such as a customer name.
-- **Export** writes a Word document (`procedure.docx` by default) or a
-  Markdown folder (a new `procedure` folder inside the folder you pick),
-  through the same pipeline and redaction as
-  `instruo export`. The screenshots are checked for sensitive text in the
-  background when the recording opens. Screenshots that have not been
-  checked are only written if you tick "Export without scanning
-  screenshots (I have checked them myself)".
+1. Type what you are documenting (for example "Register a new supplier")
+   and click **Record**. An empty title becomes "Untitled procedure".
+2. The window shrinks to a small bar at the top right of the screen that
+   stays on top of other windows. It shows the number of steps recorded
+   so far and the stop hotkey.
+3. Do the task. Clicks on Instruo's own window, including the bar, are not
+   recorded.
+4. Click **Stop** on the bar, or press **Ctrl+Shift+F9**. The recording is
+   saved and opens in the editor. If nothing was recorded, the app goes back
+   to the list and says "Nothing was recorded."
+
+Closing the window while recording stops the recording and keeps what was
+recorded. If recording fails, the app goes back to the list and shows why;
+if it had already started, what was recorded so far is kept.
+
+**Open an existing recording** by clicking it in **Your recordings**, with
+**Open a folder…**, or from the command line with `instruo edit <session>`.
+
+**Edit**
+
+The left side lists the steps as they will be exported. Click a step to:
+
+- change its sentence (**Reset text** puts the recorded sentence back);
+- **Delete step**. Deleted steps stay in the list as "Deleted · Restore";
+- add a step after it (**+ Add step here**, shown when you point at a step);
+- drag on its screenshot to black out an area. Click a box you drew to
+  remove it. A box is drawn on the screenshot, so it is shown, blacked out
+  and can be removed on every step that uses that screenshot.
+
+**Undo** and **Redo** (Ctrl+Z, Ctrl+Y) cover every edit. **Reset to
+recording** (under **⋯**) discards all edits.
+
+Edits save automatically to `edits.json` in the recording's folder; there
+is no Save button for steps. Typed text is saved one second after you stop
+typing, as one undo step, so a crash loses at most the last second.
+
+Black-outs found automatically (email addresses, card numbers, IBANs, text
+found by OCR) cannot be removed in the editor. To stop blacking out one of
+your "always black out" terms, remove it in **Details**.
+
+**Details**
+
+**Details** holds the title, document number, revision, author, Purpose,
+Scope and Prerequisites, plus **Always black out**: words or numbers to hide
+everywhere, such as a customer name (not case-sensitive). Changes there are
+kept when you click **Save** in that window.
+
+**Export**
+
+**Export** writes a **Word document (.docx)** (`procedure.docx` by default)
+or **Markdown** (a new `procedure` folder inside the folder you pick),
+through the same pipeline and redaction as `instruo export`. When the
+recording opens, its screenshots are checked for sensitive text in the
+background ("Checking screenshots for sensitive text…"). Screenshots that
+have not been checked are only written if you tick "Export without
+scanning screenshots (I have checked them myself)". After exporting,
+**Open** opens the document and **Show in folder** shows it in Explorer.
+
+**Safety**
+
+- The recording itself (`session.json` and the screenshots) is never
+  changed. Only `edits.json` is written.
+- If `edits.json` cannot be read, the recording opens read-only and the
+  file is never overwritten.
+- If the recording is changed in another window (for example, the same
+  recording open twice), the editor stops saving and says "This recording
+  was changed in another window. Reopen it to continue." Nothing is
+  overwritten.
 - `ocr.json` in the recording's folder stores the screen text read by OCR.
   It is as sensitive as the screenshots in `shots/`.
 
-## Commands
+## Command line
+
+`instruo.exe` is in the `cli` folder of the zip. Run it from a terminal.
+
+```
+cli\instruo.exe record --title "Submit a change request"     # do the task, then Ctrl+Shift+F9
+cli\instruo.exe export <session-dir> --doc-number WI-QA-0042 --revision A --author "J. Doe"
+```
 
 | Command | What it does |
 |---|---|
@@ -108,15 +177,23 @@ only `instruo.exe`.
 | `instruo show <session> [--ignore-edits]` | Print the steps (with edits applied) |
 | `instruo edit <session>` | Open a recording in the editor |
 
+`instruo edit` looks for `instruo-app.exe` next to `instruo.exe`, then one
+folder up (where the zip puts it).
+
+`instruo-app.exe --self-test <session>` opens a recording and renders each
+step the way the editor and the export do, without opening a window or
+changing the recording, then prints `self-test ok: …`. It is a quick check
+that the app works on a machine.
+
 ### Edited recordings
 
 An `edits.json` next to `session.json` (written by the [editor](#the-editor)) is
 applied by `export` and `show`: deleted, reworded and added steps,
-document details and extra black-out terms. The recording itself (`session.json`
-and the screenshots) is never changed. `--ignore-edits` exports the recording
-as recorded. Edited text and document details are redacted like recorded
-text. An `edits.json` that cannot be read stops the command; it is never
-replaced.
+black-out boxes, document details and extra black-out terms. The recording
+itself (`session.json` and the screenshots) is never changed.
+`--ignore-edits` exports the recording as recorded. Edited text and
+document details are redacted like recorded text. An `edits.json` that
+cannot be read stops the command; it is never replaced.
 
 ### Redaction
 
@@ -139,7 +216,7 @@ you can export again with different settings.
   `--exclude-process EXE` black out whole screenshots of matching windows
   and replace their window title, control labels and typed values. Both are
   repeatable.
-- Terms added under "always black out" in the editor (stored in
+- Terms added under "Always black out" in the editor (stored in
   `edits.json`) are replaced wherever they appear in the document, ignoring
   case, and blacked out in screenshots by OCR. Use them, or
   `--redact-pattern`, for names the built-in patterns cannot know, such as
@@ -157,12 +234,21 @@ document.
 
 ```
 crates/
-  instruo-core     session model (session.json), click normalization, step text templates   (platform-independent)
+  instruo-core     session model (session.json), edits (edits.json), click normalization, step text templates, redaction   (platform-independent)
   instruo-capture  Windows recorder: WH_MOUSE_LL hook thread -> channel -> worker (UIA + GDI screenshot) + field sampler thread; on-device OCR for redaction
-  instruo-export   cropping/highlighting, DOCX (docx-rs) and Markdown writers
+  instruo-export   prepare_export (edits + redaction + cached OCR), cropping/highlighting, DOCX (docx-rs) and Markdown writers
 apps/
   instruo-cli      `instruo` binary
+  instruo-app      `instruo-app` binary: a library (doc, recording, export_job, ocr_job, recent, selftest; platform-independent)
+                   and a Windows GUI (egui/eframe) on top of it
 ```
+
+The app and `instruo export` share one export pipeline: `prepare_export`
+applies the edits, redacts the text and builds the screenshot masks from
+the cached OCR results in `ocr.json`. Both therefore write the same
+document for the same recording. The GUI holds no edit logic of its own;
+every change goes through the library's `Doc`, which is tested on Linux
+and Windows.
 
 Capture pipeline, per click:
 
@@ -195,16 +281,20 @@ Capture pipeline, per click:
    unused screenshots are deleted.
 
 The process is per-monitor-v2 DPI aware, so hook coordinates, UI Automation
-rectangles and screenshots share one physical pixel space.
+rectangles and screenshots share one physical pixel space. The app draws
+with the GPU and falls back to Windows' software renderer (WARP) when no
+GPU adapter can draw the window.
 
 ## Building
 
 Requirements: Rust (stable) and the MSVC build tools (the "Desktop development with C++" workload).
 
 ```
-cargo build --release
+cargo build --release -p instruo-app -p instruo-cli
 cargo test --workspace
 ```
+
+Both programs end up in `target\release\`.
 
 ## CI gates
 
@@ -215,7 +305,7 @@ Every PR must pass the single required check **CI OK**, which depends on:
 | Format & unused deps | `cargo fmt --check`, `cargo machete` |
 | Clippy & docs (Windows) | clippy and rustdoc with warnings denied |
 | Tests (Windows) | `cargo test --workspace` |
-| Portable crates (Linux) | `instruo-core`/`instruo-export` stay platform-independent; whole workspace compiles |
+| Portable crates (Linux) | `instruo-core`, `instruo-export` and the `instruo-app` library stay platform-independent and their tests pass; the whole workspace compiles |
 | End-to-end capture (Windows) | `scripts/e2e.ps1` records a scripted session on a real desktop and checks the steps, password redaction and exports |
 | Licenses, advisories & bans | `cargo deny check`: permissive licenses only, RustSec advisories, crates.io only, and **no HTTP/TLS client crates** (the recorder must not be able to send data anywhere) |
 | Commit authorship & attribution | `scripts/check-commits.sh`: commits authored and committed by the owner, no AI attribution or co-author trailers |
@@ -224,14 +314,17 @@ Also included:
 - The toolchain is pinned in `rust-toolchain.toml`.
 - Actions are pinned to commit SHAs and updated by Dependabot.
 - A daily workflow re-checks advisories.
-- Every push to `main` builds a release `instruo.exe` artifact.
+- Every push to `main` builds release binaries as an artifact, laid out
+  like the zip (`instruo-app.exe` and `cli\instruo.exe`).
 - Pushing a `v*` tag that matches the `instruo-cli` version publishes a GitHub
-  release with a zipped `instruo.exe` and its SHA-256.
+  release with the zip (`instruo-app.exe`, `README.md`, `LICENSE` and
+  `cli\instruo.exe`) and its SHA-256.
 
 Run the gates locally:
 
 ```
 cargo fmt --all --check
+cargo machete               # cargo install --locked cargo-machete
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo deny check            # cargo install --locked cargo-deny
@@ -246,11 +339,11 @@ takes over the mouse and keyboard:
 powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\release\instruo.exe -Scenario web,calculator"
 ```
 
-## Known limitations (M1)
+## Known limitations
 
-- Text typed into a field and then left with Tab instead of a click is
-  recorded at the next click; fields reached only by keyboard are not
-  recorded.
+- Steps done only with the keyboard are not recorded, in the app or on the
+  command line: only clicks are. Text typed into a field and then left
+  with Tab instead of a click is recorded at the next click.
 - Text typed into document-style editors (for example Windows 11 Notepad)
   is not recorded; only single-value fields are read.
 - WinUI 3 apps (for example Windows 11 Notepad) can report the wrong
@@ -259,15 +352,20 @@ powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\re
 - Ticking a checkbox is written as "Tick or untick"; the resulting state is
   not read.
 - Apps without UI Automation support (Citrix/RDP sessions, some legacy or
-  custom-drawn UIs) produce location-only steps. An OCR fallback is planned.
+  custom-drawn UIs) produce location-only steps.
 - Screenshot redaction depends on OCR, which can miss small or unusual
   text; review images before sharing a document.
-- Live progress output shows raw clicks. Double-clicks are merged when the
-  session is saved.
+- The step count shown while recording (on the bar, and by
+  `instruo record`) counts every click. Double-clicks are merged when the
+  recording is saved, so the editor can show fewer steps.
+- Another app can already be using Ctrl+Shift+F9. The bar then says so;
+  stop with the **Stop** button instead.
+- The software renderer used on machines without a usable GPU (WARP) has
+  not been tested on such a machine yet.
 
 ## Roadmap
 
-1. Editor: reorder and re-crop steps.
+1. Editor: reorder steps and re-crop screenshots.
 2. Optional AI pass to polish wording and draft Purpose/Scope (local model
    or a configured endpoint).
 3. Voice narration with local Whisper.
