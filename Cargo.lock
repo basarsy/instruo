@@ -1549,6 +1549,8 @@ dependencies = [
  "instruo-export",
  "jiff",
  "rfd",
+ "windows 0.101.0",
+ "winit",
 ]
 
 [[package]]

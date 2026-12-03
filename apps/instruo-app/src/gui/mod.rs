@@ -2,6 +2,7 @@
 //! and the editor. All edits go through [`instruo_app::doc::Doc`].
 
 mod canvas;
+mod ctrl_alt;
 mod details;
 mod editor;
 mod export;
@@ -18,6 +19,7 @@ use eframe::{
     wgpu,
 };
 use instruo_app::doc::Doc;
+use winit::platform::windows::EventLoopBuilderExtWindows;
 
 use editor::Editor;
 use home::Home;
@@ -31,12 +33,13 @@ pub fn run(session: Option<PathBuf>) -> ExitCode {
         fonts::report_missing();
         return ExitCode::FAILURE;
     };
+    let dropped = ctrl_alt::Dropped::default();
     let result = eframe::run_native(
         HOME_TITLE,
-        native_options(),
+        native_options(dropped.clone()),
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(fonts);
-            Ok(Box::new(App::new(cc.egui_ctx.clone(), session)))
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), session, dropped)))
         }),
     );
     match result {
@@ -53,12 +56,15 @@ pub fn run(session: Option<PathBuf>) -> ExitCode {
     }
 }
 
-fn native_options() -> eframe::NativeOptions {
+fn native_options(dropped: ctrl_alt::Dropped) -> eframe::NativeOptions {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(HOME_TITLE)
             .with_inner_size([1200.0, 800.0])
             .with_min_inner_size([900.0, 600.0]),
+        event_loop_builder: Some(Box::new(move |builder| {
+            builder.with_msg_hook(move |msg| ctrl_alt::note_message(msg, &dropped));
+        })),
         ..Default::default()
     };
     options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(WgpuSetupCreateNew {
@@ -108,10 +114,12 @@ struct App {
     screen: Screen,
     /// The window title last sent to the OS.
     title: String,
+    /// Text typed with Ctrl+Left Alt that egui-winit dropped.
+    dropped: ctrl_alt::Dropped,
 }
 
 impl App {
-    fn new(ctx: egui::Context, session: Option<PathBuf>) -> Self {
+    fn new(ctx: egui::Context, session: Option<PathBuf>, dropped: ctrl_alt::Dropped) -> Self {
         let screen = match session {
             Some(dir) => open(&ctx, dir),
             None => Screen::Home(Home::new(None)),
@@ -120,6 +128,7 @@ impl App {
             ctx,
             screen,
             title: HOME_TITLE.to_string(),
+            dropped,
         }
     }
 }
@@ -133,6 +142,11 @@ fn open(ctx: &egui::Context, dir: PathBuf) -> Screen {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let dropped = std::mem::take(&mut *self.dropped.borrow_mut());
+        ctrl_alt::restore(&mut raw_input.events, dropped);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let next = match &mut self.screen {
             Screen::Home(home) => home.ui(ui).map(|dir| open(&self.ctx, dir)),
