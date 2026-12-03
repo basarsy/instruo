@@ -195,15 +195,22 @@ pub fn parse_markdown_bold(s: &str) -> Vec<Run> {
     runs
 }
 
-/// Plain-text rendering, with `strong` runs wrapped in `**` (Markdown).
+/// Markdown rendering of a step's instruction (see [`runs_to_markdown`]).
 pub fn instruction_markdown(step: &Step) -> String {
-    instruction(step)
-        .into_iter()
+    runs_to_markdown(&instruction(step))
+}
+
+/// Markdown for `runs`: every run's text escaped with [`escape_md`],
+/// `strong` runs wrapped in `**`. [`parse_markdown_bold`] reads it back to
+/// the same visible text.
+pub fn runs_to_markdown(runs: &[Run]) -> String {
+    runs.iter()
+        .filter(|r| !r.text.is_empty())
         .map(|r| {
             if r.strong {
                 format!("**{}**", escape_md(&r.text))
             } else {
-                r.text
+                escape_md(&r.text)
             }
         })
         .collect()
@@ -430,6 +437,24 @@ mod tests {
             assert_eq!(
                 parse_markdown_bold(&instruction_markdown(s)),
                 instruction(s)
+            );
+        }
+    }
+
+    #[test]
+    fn markdown_round_trip_for_any_override_text() {
+        for text in [
+            r"\*\*x\*\*",
+            "a ** b",
+            r"Open C:\Data",
+            r"x\_y [z] **b\*c**",
+        ] {
+            let mut s = step(LEFT, "Save", Some(ControlKind::Button));
+            s.text = Some(text.into());
+            assert_eq!(
+                parse_markdown_bold(&instruction_markdown(&s)),
+                instruction(&s),
+                "{text}"
             );
         }
     }

@@ -185,8 +185,25 @@ fn edited_text_is_redacted() {
     let out = f.export(&[]);
     assert!(out.status.success(), "{}", stderr(&out));
     let md = f.procedure();
-    assert!(md.contains("[REDACTED]"), "{md}");
+    assert!(md.contains(r"\[REDACTED\]"), "{md}");
     assert!(!md.contains("jane@example.com"), "{md}");
+}
+
+#[test]
+fn escaped_email_in_bold_override_is_redacted() {
+    let f = Fixture::new("escaped-email");
+    let session = f.session();
+    let mut edits = Edits::for_session(&session);
+    edits.steps[0].text = Some(r"Mail **john\_doe@example.com** today".to_string());
+    edits.save(&f.dir).unwrap();
+    let out = f.export(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let md = f.procedure();
+    assert!(md.contains(r"\[REDACTED\]"), "{md}");
+    // "john" alone is the local part leaking in front of the replacement.
+    for leak in ["john_doe", r"john\_doe", "example.com", "john"] {
+        assert!(!md.contains(leak), "{leak} in {md}");
+    }
 }
 
 #[test]

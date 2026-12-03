@@ -24,6 +24,7 @@ use regex::Regex;
 use crate::{
     edits::{Edits, EditsError, StepSource, apply_edits},
     model::{Action, Rect, Session, WindowInfo},
+    text::{Run, parse_markdown_bold, runs_to_markdown},
 };
 
 /// What a redacted piece of text is replaced with.
@@ -455,13 +456,72 @@ pub fn redact_edited(
             *text = redact_text(text);
         }
         if let Some(t) = &mut step.text {
-            *t = redact_text(t);
+            *t = if excluded && !t.is_empty() {
+                REDACTED.to_string()
+            } else {
+                redact_markdown(redactor, t)
+            };
         }
     }
     Ok(Redacted {
         session: out,
         masks,
     })
+}
+
+/// Redacts step text written in Markdown (`**bold**`, backslash escapes) as
+/// the reader sees it: the markup is parsed first, so an escape or a bold
+/// marker inside a sensitive value cannot hide it from the patterns. A
+/// replaced span is bold when it starts in bold. Returns Markdown again.
+fn redact_markdown(redactor: &Redactor, md: &str) -> String {
+    let runs = parse_markdown_bold(md);
+    let visible: String = runs.iter().map(|r| r.text.as_str()).collect();
+    // Byte offset in `visible` where each run starts, and its weight.
+    let mut starts = Vec::with_capacity(runs.len());
+    let mut at = 0;
+    for r in &runs {
+        starts.push((at, r.strong));
+        at += r.text.len();
+    }
+    let strong_at = |pos: usize| {
+        starts
+            .iter()
+            .rev()
+            .find(|&&(start, _)| start <= pos)
+            .is_some_and(|&(_, strong)| strong)
+    };
+
+    let mut out: Vec<Run> = Vec::new();
+    let mut push = |text: &str, strong: bool| {
+        if text.is_empty() {
+            return;
+        }
+        match out.last_mut() {
+            Some(last) if last.strong == strong => last.text.push_str(text),
+            _ => out.push(Run {
+                text: text.to_string(),
+                strong,
+            }),
+        }
+    };
+    // Copies `visible[from..to]`, keeping each run's weight.
+    let copy = |from: usize, to: usize, push: &mut dyn FnMut(&str, bool)| {
+        for (i, &(start, strong)) in starts.iter().enumerate() {
+            let end = starts.get(i + 1).map_or(visible.len(), |&(s, _)| s);
+            let (a, b) = (start.max(from), end.min(to));
+            if a < b {
+                push(&visible[a..b], strong);
+            }
+        }
+    };
+    let mut pos = 0;
+    for hit in redactor.find(&visible) {
+        copy(pos, hit.start, &mut push);
+        push(REDACTED, strong_at(hit.start));
+        pos = hit.end;
+    }
+    copy(pos, visible.len(), &mut push);
+    runs_to_markdown(&out)
 }
 
 /// `field` (seen in window `from`) translated to where it is in window
@@ -946,10 +1006,75 @@ mod tests {
         let mut edits = Edits::for_session(&s);
         edits.steps[0].text = Some("Send it to jane@example.com".into());
         let out = redact_edited(&s, &edits, &r(), &Exclusions::default()).unwrap();
+        // Step text is Markdown, so the brackets are escaped.
         assert_eq!(
             out.session.steps[0].text.as_deref(),
-            Some("Send it to [REDACTED]")
+            Some(r"Send it to \[REDACTED\]")
         );
+        assert_eq!(visible(&out, 0), "Send it to [REDACTED]");
+    }
+
+    /// The text a reader sees for step `i` of a redacted session.
+    fn visible(out: &Redacted, i: usize) -> String {
+        crate::text::instruction(&out.session.steps[i])
+            .into_iter()
+            .map(|r| r.text)
+            .collect()
+    }
+
+    fn redact_override(text: &str, terms: &[&str]) -> Redacted {
+        let s = session();
+        let mut edits = Edits::for_session(&s);
+        edits.steps[0].text = Some(text.into());
+        let terms: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
+        let r = r().with_terms(&terms);
+        redact_edited(&s, &edits, &r, &Exclusions::default()).unwrap()
+    }
+
+    #[test]
+    fn escaped_term_in_override_text_is_redacted() {
+        let out = redact_override(r"Open ACME\_X now", &["ACME_X"]);
+        let seen = visible(&out, 0);
+        assert!(!seen.contains("ACME_X"), "{seen}");
+        assert_eq!(seen, "Open [REDACTED] now");
+    }
+
+    #[test]
+    fn term_split_by_bold_markers_is_redacted() {
+        let out = redact_override("Call **Northwind** Traders", &["Northwind Traders"]);
+        let seen = visible(&out, 0);
+        assert!(!seen.contains("Northwind"), "{seen}");
+        assert!(seen.contains(REDACTED), "{seen}");
+    }
+
+    #[test]
+    fn escaped_email_in_override_text_is_redacted_whole() {
+        let out = redact_override(r"Mail john\_doe@example.com today", &[]);
+        let seen = visible(&out, 0);
+        assert!(!seen.contains("john_doe"), "{seen}");
+        assert!(!seen.contains("doe@example.com"), "{seen}");
+        assert_eq!(seen, "Mail [REDACTED] today");
+    }
+
+    #[test]
+    fn match_across_a_bold_boundary_is_fully_replaced() {
+        let out = redact_override("Mail jane.**doe@example**.com or **Bob**", &[]);
+        let runs = crate::text::instruction(&out.session.steps[0]);
+        let seen: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(seen, "Mail [REDACTED] or Bob");
+        // Formatting outside the match is kept.
+        assert!(runs.iter().any(|r| r.strong && r.text == "Bob"), "{runs:?}");
+    }
+
+    #[test]
+    fn replaced_span_starting_in_bold_stays_bold() {
+        let out = redact_override("Send to **jane@exa**mple.com", &[]);
+        let runs = crate::text::instruction(&out.session.steps[0]);
+        let run = |text: &str, strong| crate::text::Run {
+            text: text.into(),
+            strong,
+        };
+        assert_eq!(runs, vec![run("Send to ", false), run(REDACTED, true)]);
     }
 
     #[test]
