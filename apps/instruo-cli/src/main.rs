@@ -202,6 +202,7 @@ fn main() -> Result<()> {
                     crop_to_window: !full_screen,
                     ..Default::default()
                 },
+                ..Default::default()
             };
             export(&session, docx, md, redact, &opts)
         }

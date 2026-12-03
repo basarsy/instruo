@@ -42,6 +42,20 @@ pub fn write_markdown(
         )?;
     }
     writeln!(md, "| **Recorded on** | {} |\n", session.recorded_date())?;
+    for (heading, body) in [
+        ("Purpose", &meta.purpose),
+        ("Scope", &meta.scope),
+        ("Prerequisites", &meta.prerequisites),
+    ] {
+        if body.trim().is_empty() {
+            continue;
+        }
+        writeln!(md, "## {heading}\n")?;
+        for line in body.lines() {
+            writeln!(md, "{}", escape_md(line))?;
+        }
+        writeln!(md)?;
+    }
     writeln!(md, "## Procedure\n")?;
 
     let mut prev = None;
