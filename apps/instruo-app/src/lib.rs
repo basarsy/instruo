@@ -2,6 +2,7 @@
 //! change goes through [`doc::Doc`].
 
 pub mod doc;
+pub mod export_job;
 pub mod ocr_job;
 pub mod recent;
 pub mod selftest;

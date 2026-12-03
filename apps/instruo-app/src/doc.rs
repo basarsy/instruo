@@ -26,6 +26,26 @@ pub struct Row {
     pub deleted: bool,
 }
 
+/// Whether `a` and `b` differ at most in the drawn boxes of `entry`. A
+/// preview rendered from `a` may then stand in for `b` while `b` renders:
+/// the editor draws the current boxes on top, so it never shows less
+/// masking than the export. Any other difference (terms, details, text,
+/// deletions, other entries) means the old render must not be shown.
+pub fn only_boxes_differ(a: &Edits, b: &Edits, entry: usize) -> bool {
+    let (Some(_), Some(_)) = (a.steps.get(entry), b.steps.get(entry)) else {
+        return false;
+    };
+    if a.steps.len() != b.steps.len() {
+        return false;
+    }
+    let without_boxes = |e: &Edits| {
+        let mut e = e.clone();
+        e.steps[entry].redact_boxes.clear();
+        e
+    };
+    without_boxes(a) == without_boxes(b)
+}
+
 /// The index in the edited session (`apply_edits`) of the step `entry`
 /// becomes, or `None` when it is not shown (deleted, or an added step
 /// without text) or out of range.
@@ -271,6 +291,36 @@ impl Doc {
             e.redaction.always_black_out = terms;
             true
         })
+    }
+
+    /// Sets the document details and the "always black out" terms as one
+    /// undo step. Nothing changes (and false is returned) when both are
+    /// already set.
+    pub fn set_details(&mut self, info: DocumentInfo, terms: Vec<String>) -> bool {
+        self.change(|e| {
+            if e.document == info && e.redaction.always_black_out == terms {
+                return false;
+            }
+            e.document = info;
+            e.redaction.always_black_out = terms;
+            true
+        })
+    }
+
+    /// A copy without undo history, for reading on another thread. Pending
+    /// text is not included: commit it first.
+    pub fn snapshot(&self) -> Doc {
+        Doc {
+            session_dir: self.session_dir.clone(),
+            raw: self.raw.clone(),
+            edits: self.edits.clone(),
+            read_only: self.read_only.clone(),
+            save_error: None,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            pending: None,
+            version: self.version,
+        }
     }
 
     pub fn reset_to_recording(&mut self) -> bool {
@@ -641,6 +691,104 @@ mod tests {
         assert_eq!(doc.add_after(0, "y".into(), None), Some(1));
         assert_eq!(doc.screenshot_source(1), None);
         assert_eq!(doc.screenshot_source(9), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn details_save_is_one_undo_step() {
+        let dir = temp_session("details");
+        let mut doc = Doc::open(&dir).unwrap();
+        let info = DocumentInfo {
+            title: Some("Add a supplier".into()),
+            author: "J. Doe".into(),
+            purpose: "Explain it.".into(),
+            ..DocumentInfo::default()
+        };
+        assert!(doc.set_details(info.clone(), vec!["Northwind".into()]));
+        assert_eq!(doc.edits.document, info);
+        assert_eq!(doc.edits.redaction.always_black_out, ["Northwind"]);
+        assert_eq!(Edits::load(&dir, &doc.raw).unwrap(), doc.edits);
+        assert!(doc.undo());
+        assert_eq!(doc.edits.document, DocumentInfo::default());
+        assert!(doc.edits.redaction.always_black_out.is_empty());
+        assert!(!doc.undo(), "set_details was more than one undo step");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn details_unchanged_or_read_only_is_a_no_op() {
+        let dir = temp_session("details-noop");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(!doc.set_details(DocumentInfo::default(), Vec::new()));
+        assert!(!doc.can_undo());
+        fs::write(dir.join(EDITS_FILE), "{").unwrap();
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(!doc.set_details(DocumentInfo::default(), vec!["x".into()]));
+        assert_eq!(fs::read(dir.join(EDITS_FILE)).unwrap(), b"{");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_boxes_differ_allows_just_this_entrys_boxes() {
+        let dir = temp_session("onlyboxes");
+        let doc = Doc::open(&dir).unwrap();
+        let base = doc.edits.clone();
+        let rect = Rect {
+            left: 1,
+            top: 2,
+            right: 3,
+            bottom: 4,
+        };
+        assert!(only_boxes_differ(&base, &base, 1));
+        let mut boxes = base.clone();
+        boxes.steps[1].redact_boxes.push(rect);
+        assert!(only_boxes_differ(&base, &boxes, 1));
+        assert!(only_boxes_differ(&boxes, &base, 1));
+        assert!(
+            !only_boxes_differ(&base, &boxes, 0),
+            "another entry's boxes"
+        );
+
+        let mut changed: Vec<Edits> = Vec::new();
+        let mut e = base.clone();
+        e.redaction.always_black_out.push("ASML".into());
+        changed.push(e);
+        let mut e = base.clone();
+        e.document.title = Some("Other".into());
+        changed.push(e);
+        let mut e = base.clone();
+        e.steps[1].text = Some("Click **OK**.".into());
+        changed.push(e);
+        let mut e = base.clone();
+        e.steps[1].deleted = true;
+        changed.push(e);
+        let mut e = base.clone();
+        e.steps[0].deleted = true;
+        changed.push(e);
+        let mut e = base.clone();
+        e.steps.pop();
+        changed.push(e);
+        for (i, e) in changed.iter().enumerate() {
+            assert!(!only_boxes_differ(&base, e, 1), "change {i}");
+            let mut with_box = e.clone();
+            if let Some(s) = with_box.steps.get_mut(1) {
+                s.redact_boxes.push(rect);
+            }
+            assert!(!only_boxes_differ(&base, &with_box, 1), "change {i} + box");
+        }
+        assert!(!only_boxes_differ(&base, &base, 9), "out of range");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_has_the_edits_but_no_history() {
+        let dir = temp_session("snapshot");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.delete(0));
+        let copy = doc.snapshot();
+        assert_eq!(copy.edits, doc.edits);
+        assert_eq!(copy.version(), doc.version());
+        assert!(!copy.can_undo());
         fs::remove_dir_all(&dir).unwrap();
     }
 

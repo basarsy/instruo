@@ -2,7 +2,9 @@
 //! and the editor. All edits go through [`instruo_app::doc::Doc`].
 
 mod canvas;
+mod details;
 mod editor;
+mod export;
 mod fonts;
 mod home;
 mod ocr;
@@ -182,4 +184,15 @@ fn row(ui: &mut Ui, height: f32, selected: bool, contents: impl FnOnce(&mut Ui, 
     );
     contents(&mut child, hovered);
     response
+}
+
+/// A sentence's visible text on one line (bold markers and escapes removed).
+fn one_line(markdown: &str) -> String {
+    instruo_core::text::parse_markdown_bold(markdown)
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }

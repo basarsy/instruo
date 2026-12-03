@@ -65,6 +65,30 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
   effective date), Purpose/Scope/Prerequisites placeholders, the procedure,
   and a revision history.
 
+## The editor
+
+Open `instruo-app.exe` and pick a recording, or run
+`instruo edit <session>`. The left side lists the steps as they will be
+exported. Click a step to change its sentence, delete it, add a step after
+it, or drag on its screenshot to black out an area.
+
+- Edits save automatically to `edits.json` in the recording's folder.
+  There is no Save button. Undo and redo (Ctrl+Z, Ctrl+Y) cover every
+  edit. The recording itself is never changed: **Reset to recording**
+  (under **⋯**) discards all edits.
+- Deleted steps stay in the list as "Deleted · Restore".
+- Only boxes you drew can be removed (click one). Black-outs found
+  automatically (email addresses, card numbers, IBANs, text found by OCR,
+  your "always black out" terms) cannot be removed in the editor.
+- **Details** holds the title, document number, revision, author,
+  Purpose, Scope and Prerequisites, plus **Always black out**: words or
+  numbers to hide everywhere, such as a customer name.
+- **Export** writes a Word document (`procedure.docx` by default) or a
+  Markdown folder, exactly as `instruo export` would. The screenshots are
+  checked for sensitive text in the background when the recording opens;
+  if that is not finished or not possible, you can still export after
+  ticking "I have checked them myself".
+
 ## Commands
 
 | Command | What it does |
@@ -76,7 +100,7 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
 
 ### Edited recordings
 
-An `edits.json` next to `session.json` (written by the upcoming editor) is
+An `edits.json` next to `session.json` (written by the [editor](#the-editor)) is
 applied by `export` and `show`: deleted, reworded and added steps,
 document details and extra black-out terms. The recording itself (`session.json`
 and the screenshots) is never changed. `--ignore-edits` exports the recording

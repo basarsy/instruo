@@ -5,16 +5,17 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
 use instruo_app::doc::{Doc, Row, edited_index};
-use instruo_core::text::parse_markdown_bold;
 
 use super::{
     canvas::{Action, Canvas},
+    details::Details,
+    export::ExportUi,
     ocr::OcrStatus,
-    preview::{self, Outcome, Previews},
+    one_line,
+    preview::{self, Outcome, Previews, framed, waiting},
 };
 
 const CAPTION: &str = "Drag to black out an area. Click a box you drew to remove it.";
-const PREVIEW_MIN_HEIGHT: f32 = 240.0;
 
 const ROW_HEIGHT: f32 = 28.0;
 const ADD_WIDTH: f32 = 120.0;
@@ -29,6 +30,8 @@ pub struct Editor {
     text_from: Option<(usize, u64)>,
     focus_text: bool,
     confirm_reset: bool,
+    details: Option<Details>,
+    export: ExportUi,
     ocr: OcrStatus,
     previews: Previews,
     canvas: Canvas,
@@ -52,6 +55,8 @@ impl Editor {
             text_from: None,
             focus_text: false,
             confirm_reset: false,
+            details: None,
+            export: ExportUi::default(),
             ocr,
             previews,
             canvas: Canvas::default(),
@@ -74,6 +79,12 @@ impl Editor {
             .show(ui, |ui| self.step_list(ui, &rows));
         egui::CentralPanel::default().show(ui, |ui| self.selected_step(ui, &rows));
         self.reset_dialog(ui.ctx());
+        if let Some(details) = &mut self.details
+            && !details.show(ui.ctx(), &mut self.doc)
+        {
+            self.details = None;
+        }
+        self.export.show(ui.ctx(), &mut self.doc, &self.ocr);
         if back {
             self.doc.commit_pending();
         }
@@ -87,7 +98,8 @@ impl Editor {
     /// Ctrl+Z / Ctrl+Y act on the document unless a text box has focus (it
     /// then handles them itself).
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.confirm_reset {
+        let dialog = self.confirm_reset || self.details.is_some() || self.export.is_open();
+        if ctx.egui_wants_keyboard_input() || dialog {
             return;
         }
         // Ctrl+Shift+Z first: plain Ctrl+Z would also match it.
@@ -163,9 +175,11 @@ impl Editor {
                             ui.close();
                         }
                     });
-                    // Filled in by later work.
-                    ui.add_enabled(false, egui::Button::new("Export"));
-                    ui.add_enabled(false, egui::Button::new("Details"));
+                    self.export.menu(ui, &mut self.doc, &self.ocr);
+                    if ui.button("Details").clicked() {
+                        self.doc.commit_pending();
+                        self.details = Some(Details::new(&self.doc));
+                    }
                 });
             });
             if let Some(reason) = &self.doc.read_only {
@@ -429,30 +443,4 @@ fn nearest_selectable(rows: &[Row], entry: usize) -> Option<usize> {
                 .find(|r| !r.deleted)
         })
         .map(|r| r.entry)
-}
-
-/// A sentence's visible text on one line (bold markers and escapes removed).
-fn one_line(markdown: &str) -> String {
-    parse_markdown_bold(markdown)
-        .iter()
-        .map(|r| r.text.as_str())
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// A framed area of the preview's size around `contents`, centered.
-fn framed(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_min_size(egui::vec2(ui.available_width(), PREVIEW_MIN_HEIGHT));
-        ui.centered_and_justified(contents);
-    });
-}
-
-/// The preview area while the step renders or its screenshot is checked.
-fn waiting(ui: &mut Ui) {
-    framed(ui, |ui| {
-        ui.spinner();
-    });
 }

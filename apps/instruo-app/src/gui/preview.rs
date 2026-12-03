@@ -12,7 +12,7 @@ use std::{
 };
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
-use instruo_app::doc::edited_index;
+use instruo_app::doc::{edited_index, only_boxes_differ};
 use instruo_core::{
     Session,
     edits::{Edits, StepSource},
@@ -54,6 +54,8 @@ pub struct Preview {
     /// The entry's source when rendered; a preview of another step at the
     /// same index (after an add or undo) is never shown.
     pub source: StepSource,
+    /// The edits it was rendered from.
+    pub edits: Edits,
     pub outcome: Outcome,
 }
 
@@ -76,6 +78,7 @@ enum Rendered {
 struct Done {
     key: Key,
     source: Option<StepSource>,
+    edits: Edits,
     rendered: Rendered,
 }
 
@@ -115,6 +118,7 @@ impl Previews {
                     key: req.key,
                     source: req.edits.steps.get(entry).map(|e| e.source.clone()),
                     rendered: render(&session_dir, &raw, &req.edits, ocr_cache, entry),
+                    edits: req.edits,
                 };
                 if done_tx.send(done).is_err() {
                     break;
@@ -133,7 +137,7 @@ impl Previews {
     /// Takes finished renders and asks for `want` if it is not shown yet.
     /// Results for another entry or another step at that index are dropped;
     /// an older result for the same step is kept until the current one
-    /// arrives.
+    /// arrives only when just this entry's boxes changed since.
     pub fn update(&mut self, ctx: &egui::Context, want: Key, source: StepSource, edits: &Edits) {
         while let Ok(done) = self.results.try_recv() {
             if done.key.entry != want.entry || done.source.as_ref() != Some(&source) {
@@ -156,14 +160,19 @@ impl Previews {
             self.shown = Some(Preview {
                 key: done.key,
                 source: source.clone(),
+                edits: done.edits,
                 outcome,
             });
         }
-        if self
-            .shown
-            .as_ref()
-            .is_some_and(|p| p.key.entry != want.entry || p.source != source)
-        {
+        // An older render may stand in only while the edits differ from its
+        // own solely in this entry's boxes, which the editor draws on top.
+        // Anything else (terms, details, text, undo) could mean less masking
+        // than the export, so the spinner shows alone.
+        if self.shown.as_ref().is_some_and(|p| {
+            p.key.entry != want.entry
+                || p.source != source
+                || (p.key != want && !only_boxes_differ(&p.edits, edits, want.entry))
+        }) {
             self.shown = None;
         }
         let have = self.shown.as_ref().is_some_and(|p| p.key == want);
@@ -240,4 +249,21 @@ fn render(
         Ok(None) => Rendered::NoImage,
         Err(e) => Rendered::Failed(format!("{e:#}")),
     }
+}
+
+const MIN_HEIGHT: f32 = 240.0;
+
+/// A framed area of the preview's size around `contents`, centered.
+pub fn framed(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_min_size(egui::vec2(ui.available_width(), MIN_HEIGHT));
+        ui.centered_and_justified(contents);
+    });
+}
+
+/// The preview area while the step renders or its screenshot is checked.
+pub fn waiting(ui: &mut egui::Ui) {
+    framed(ui, |ui| {
+        ui.spinner();
+    });
 }

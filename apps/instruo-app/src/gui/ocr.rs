@@ -28,6 +28,15 @@ enum Message {
     Finished(Result<(), String>),
 }
 
+/// Where the check of the screenshots stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanState {
+    Running,
+    Finished,
+    /// OCR is unavailable or failed; some screenshots stay unchecked.
+    Failed,
+}
+
 enum State {
     Running { done: usize, total: Option<usize> },
     Finished,
@@ -150,6 +159,19 @@ impl OcrStatus {
 
     pub fn running(&self) -> bool {
         matches!(self.state, State::Running { .. })
+    }
+
+    /// A copy of the OCR results so far.
+    pub fn snapshot(&self) -> OcrCache {
+        lock(&self.cache).clone()
+    }
+
+    pub fn scan_state(&self) -> ScanState {
+        match self.state {
+            State::Running { .. } => ScanState::Running,
+            State::Finished => ScanState::Finished,
+            State::Failed(_) => ScanState::Failed,
+        }
     }
 
     /// The progress or failure banner, if any.
