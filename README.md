@@ -273,6 +273,14 @@ Capture pipeline, per click:
    same time. Capture is fast and happens on button-down, while most controls
    act on button-up. Clicks that act on button-down (for example, opening a
    menu) can occasionally show the resulting state.
+
+   Chromium-based apps (Edge, Chrome, Teams, Electron apps) build their UI
+   Automation tree only when first asked about a point in their page, and
+   answer that first question with a pane covering the whole page. So on the
+   first click into each page, a lookup that returns a pane or document
+   covering most of the window under the click is repeated every 10 ms, for
+   up to 200 ms, until the clicked element appears. Later clicks are not
+   delayed, and that wait does not count towards a late read (below).
 3. **Typed text.** The field's starting value is read first thing when its
    click is handled, and the field is then handed to a **sampler thread**
    that reads it every 30 ms, however long the worker takes with the rest of
@@ -314,7 +322,7 @@ Every PR must pass the single required check **CI OK**, which depends on:
 | Clippy & docs (Windows) | clippy and rustdoc with warnings denied |
 | Tests (Windows) | `cargo test --workspace` |
 | Portable crates (Linux) | `instruo-core`, `instruo-export` and the `instruo-app` library stay platform-independent and their tests pass; the whole workspace compiles |
-| End-to-end capture (Windows) | `scripts/e2e.ps1` records a scripted session on a real desktop and checks the steps, password redaction and exports |
+| End-to-end capture (Windows) | `scripts/e2e.ps1` records a scripted session on a real desktop and checks the steps, password redaction and exports; `scripts/e2e-edge.ps1` records the first click into fresh Edge windows (the field is named, typed text kept, a prefilled field not reported as typed) |
 | Licenses, advisories & bans | `cargo deny check`: permissive licenses only, RustSec advisories, crates.io only, and **no HTTP/TLS client crates** (the recorder must not be able to send data anywhere) |
 | Commit authorship & attribution | `scripts/check-commits.sh`: commits authored and committed by the owner, no AI attribution or co-author trailers |
 

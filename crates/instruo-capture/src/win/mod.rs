@@ -342,7 +342,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
     /// element. Returns the element, the time spent waiting and the tries.
     ///
     /// The screenshot is taken after this, so on this one click it can show
-    /// up to ~80 ms more of the click's effect; reading the field's value
+    /// up to ~200 ms more of the click's effect; reading the field's value
     /// early matters more.
     fn settle_lookup(
         &self,
