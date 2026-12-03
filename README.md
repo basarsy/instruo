@@ -92,9 +92,10 @@ same recordings.
 
 1. Type what you are documenting (for example "Register a new supplier")
    and click **Record**. An empty title becomes "Untitled procedure".
-2. The window shrinks to a small bar at the top right of the screen that
-   stays on top of other windows. It shows the number of steps recorded
-   so far and the stop hotkey.
+2. The window shrinks to a small bar at the bottom of the screen, just
+   above the taskbar, that stays on top of other windows. It shows the
+   number of steps recorded so far and the stop hotkey. The bar is left
+   out of the screenshots (on Windows 10 version 2004 and later).
 3. Do the task. Clicks on Instruo's own window, including the bar, are not
    recorded.
 4. Click **Stop** on the bar, or press **Ctrl+Shift+F9**. The recording is

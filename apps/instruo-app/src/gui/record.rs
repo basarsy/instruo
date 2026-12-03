@@ -1,7 +1,9 @@
 //! Recording from the app: `record` runs on its own thread while the window
-//! is a small always-on-top bar with the step count and a Stop button.
+//! is a small always-on-top bar with the step count and a Stop button. The
+//! bar is left out of screen captures, so it never shows in a screenshot.
 
 use std::{
+    ffi::c_void,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool, atomic::Ordering, mpsc},
     thread,
@@ -15,9 +17,13 @@ use instruo_app::{
 };
 use instruo_capture::{RecordOptions, RecorderEvent, StopFlag};
 use windows::Win32::{
-    Foundation::POINT,
+    Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+    UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    },
 };
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// The window's inner size while recording, in points.
 const BAR_SIZE: Vec2 = vec2(420.0, 64.0);
@@ -59,7 +65,11 @@ impl Recording {
     /// Starts recording `title` and turns the window into the bar. On
     /// failure, the label to show on the home screen (the window is left
     /// alone).
-    pub fn start(ctx: &egui::Context, title: String) -> Result<Self, String> {
+    pub fn start(
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        title: String,
+    ) -> Result<Self, String> {
         let mut recorder = Recorder::new();
         recorder.start();
         let fail = |mut recorder: Recorder, reason: String| {
@@ -106,7 +116,7 @@ impl Recording {
         if let Err(e) = spawned {
             return Err(fail(recorder, e.to_string()));
         }
-        let window = SavedWindow::capture(ctx);
+        let window = SavedWindow::capture(ctx, frame);
         window.shrink_to_bar(ctx);
         Ok(Recording {
             recorder,
@@ -235,16 +245,23 @@ impl Recording {
 
 /// The window's size and place before it became the bar.
 struct SavedWindow {
+    /// The window itself, if eframe gives its handle.
+    hwnd: Option<HWND>,
     inner: Option<Rect>,
     outer: Option<Rect>,
     maximized: bool,
 }
 
 impl SavedWindow {
-    fn capture(ctx: &egui::Context) -> Self {
+    fn capture(ctx: &egui::Context, frame: &eframe::Frame) -> Self {
+        let hwnd = match frame.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as *mut c_void)),
+            _ => None,
+        };
         ctx.input(|i| {
             let v = i.viewport();
             SavedWindow {
+                hwnd,
                 inner: v.inner_rect,
                 outer: v.outer_rect,
                 maximized: v.maximized.unwrap_or(false),
@@ -252,7 +269,41 @@ impl SavedWindow {
         })
     }
 
+    /// Leaves the window out of screen captures (Windows 10 2004 and
+    /// later), or puts it back in. Where that fails the recording goes on:
+    /// the bar may then show in screenshots.
+    fn hide_from_capture(&self, hide: bool) {
+        let Some(hwnd) = self.hwnd else {
+            return;
+        };
+        let affinity = if hide {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        // SAFETY: `hwnd` is this app's own top-level window, which lives as
+        // long as the app; a plain value argument.
+        let _ = unsafe { SetWindowDisplayAffinity(hwnd, affinity) };
+    }
+
+    /// The window frame's size (outer minus inner size) in points, from
+    /// Windows; also right for a maximized window.
+    fn chrome(&self, pixels_per_point: f32) -> Option<Vec2> {
+        let hwnd = self.hwnd?;
+        let mut window = RECT::default();
+        let mut client = RECT::default();
+        // SAFETY: this app's own window and local, correctly sized out-structs.
+        unsafe {
+            GetWindowRect(hwnd, &mut window).ok()?;
+            GetClientRect(hwnd, &mut client).ok()?;
+        }
+        let w = (window.right - window.left) - (client.right - client.left);
+        let h = (window.bottom - window.top) - (client.bottom - client.top);
+        Some((vec2(w as f32, h as f32) / pixels_per_point).max(Vec2::ZERO))
+    }
+
     fn shrink_to_bar(&self, ctx: &egui::Context) {
+        self.hide_from_capture(true);
         if self.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
@@ -267,6 +318,7 @@ impl SavedWindow {
     }
 
     fn restore(&self, ctx: &egui::Context) {
+        self.hide_from_capture(false);
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(super::MIN_SIZE));
         ctx.send_viewport_cmd(ViewportCommand::Resizable(true));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
@@ -286,23 +338,35 @@ impl SavedWindow {
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
 
-    /// The bar's outer position: the top-right of the work area (the monitor
-    /// minus the taskbar) of the monitor the window is on, kept on screen.
+    /// The bar's outer position: the bottom centre of the work area (the
+    /// monitor minus the taskbar) of the monitor the window is on, kept on
+    /// screen.
     fn bar_position(&self, ctx: &egui::Context) -> Option<Pos2> {
         let outer = self.outer?;
-        let chrome = match self.inner {
+        let ppp = ctx.pixels_per_point();
+        let chrome = self.chrome(ppp).unwrap_or_else(|| match self.inner {
             Some(inner) if !self.maximized => (outer.size() - inner.size()).max(Vec2::ZERO),
-            _ => Vec2::ZERO,
-        };
+            // The usual caption and borders at 100 %, so that the bar
+            // stays above the taskbar.
+            _ => vec2(16.0, 39.0),
+        });
         let bar = BAR_SIZE + chrome;
-        let work = work_area(outer.center(), ctx.pixels_per_point()).or_else(|| {
+        let work = work_area(outer.center(), ppp).or_else(|| {
             let size = ctx.input(|i| i.viewport().monitor_size)?;
             Some(Rect::from_min_size(Pos2::ZERO, size))
         })?;
-        let x = (work.right() - BAR_MARGIN - bar.x).max(work.left());
-        let y = (work.top() + BAR_MARGIN).min((work.bottom() - bar.y).max(work.top()));
-        Some(pos2(x, y))
+        Some(bar_origin(work, bar))
     }
+}
+
+/// Where the bar (outer size `bar`) goes in the work area `work`: bottom
+/// centre, [`BAR_MARGIN`] above the taskbar, kept on screen.
+fn bar_origin(work: Rect, bar: Vec2) -> Pos2 {
+    let x = (work.center().x - bar.x / 2.0)
+        .min(work.right() - bar.x)
+        .max(work.left());
+    let y = (work.bottom() - BAR_MARGIN - bar.y).max(work.top());
+    pos2(x, y)
 }
 
 /// The work area, in points, of the monitor nearest `center` (in points).
@@ -334,6 +398,23 @@ fn work_area(center: Pos2, pixels_per_point: f32) -> Option<Rect> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Bottom centre, just above the taskbar, clear of the caption buttons
+    /// and menus at the top right of the recorded app.
+    #[test]
+    fn bar_sits_at_the_bottom_centre_of_the_work_area() {
+        let work = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1032.0));
+        let bar = vec2(420.0, 100.0);
+        assert_eq!(bar_origin(work, bar), pos2(750.0, 1032.0 - 16.0 - 100.0));
+        // A second monitor to the left, with the taskbar at its top.
+        let work = Rect::from_min_max(pos2(-1280.0, 40.0), pos2(0.0, 1024.0));
+        assert_eq!(bar_origin(work, bar), pos2(-850.0, 1024.0 - 16.0 - 100.0));
+        // Too small for the bar: kept at the top-left corner, on screen.
+        let work = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 90.0));
+        assert_eq!(bar_origin(work, bar), pos2(0.0, 0.0));
+    }
+
     #[test]
     fn hotkey_label_matches_the_recorder() {
         assert_eq!(

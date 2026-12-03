@@ -155,11 +155,11 @@ impl eframe::App for App {
         ctrl_alt::restore(&mut raw_input.events, dropped);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let next = match &mut self.screen {
             Screen::Home(home) => home.ui(ui).map(|action| match action {
                 Action::Open(dir) => open(&self.ctx, dir),
-                Action::Record(title) => match Recording::start(&self.ctx, title) {
+                Action::Record(title) => match Recording::start(&self.ctx, frame, title) {
                     Ok(recording) => Screen::Recording(Box::new(recording)),
                     Err(label) => Screen::Home(Home::new(Some(label))),
                 },
