@@ -76,7 +76,7 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
 ### Edited recordings
 
 An `edits.json` next to `session.json` (written by the upcoming editor) is
-applied by `export` and `show`: deleted, reordered, reworded and added steps,
+applied by `export` and `show`: deleted, reworded and added steps,
 document details and extra black-out terms. The recording itself (`session.json`
 and the screenshots) is never changed. `--ignore-edits` exports the recording
 as recorded. Edited text and document details are redacted like recorded
@@ -104,12 +104,19 @@ you can export again with different settings.
   `--exclude-process EXE` black out whole screenshots of matching windows
   and replace their window title, control labels and typed values. Both are
   repeatable.
-- `--no-redact` turns off the patterns. Exclusions still apply.
+- Terms added under "always black out" in the editor (stored in
+  `edits.json`) are replaced wherever they appear in the document, ignoring
+  case, and blacked out in screenshots by OCR. Use them, or
+  `--redact-pattern`, for names the built-in patterns cannot know, such as
+  a customer name.
+- `--no-redact` turns off the patterns and the "always black out" terms.
+  Exclusions still apply.
 
 OCR reduces the risk but does not remove it: it can misread or miss text,
 especially very small, stylized or low-contrast text, and it only finds
-what the patterns describe (a customer name needs your own
-`--redact-pattern`). Review the images before sharing a document.
+what the patterns describe (a customer name needs an "always black out"
+term or your own `--redact-pattern`). Review the images before sharing a
+document.
 
 ## Architecture
 
