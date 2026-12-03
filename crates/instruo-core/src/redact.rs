@@ -21,7 +21,10 @@ use std::{collections::HashMap, iter::once, ops::Range};
 
 use regex::Regex;
 
-use crate::model::{Action, Rect, Session, WindowInfo};
+use crate::{
+    edits::{Edits, EditsError, StepSource, apply_edits},
+    model::{Action, Rect, Session, WindowInfo},
+};
 
 /// What a redacted piece of text is replaced with.
 pub const REDACTED: &str = "[REDACTED]";
@@ -126,6 +129,19 @@ impl Redactor {
             patterns.push(Pattern::plain(c)?);
         }
         Ok(Self { patterns })
+    }
+
+    /// Adds one case-insensitive literal pattern per non-blank term, for
+    /// text the user always wants blacked out.
+    pub fn with_terms(mut self, terms: &[String]) -> Self {
+        for term in terms.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            self.patterns.push(
+                // An escaped literal always compiles.
+                Pattern::plain(&format!("(?i){}", regex::escape(term)))
+                    .expect("escaped literal is a valid regex"),
+            );
+        }
+        self
     }
 
     /// A redactor that finds nothing, for `--no-redact`.
@@ -300,17 +316,14 @@ impl Redacted {
     }
 }
 
-/// Applies `redactor` and `exclusions` to a copy of `session`.
-pub fn redact(session: &Session, redactor: &Redactor, exclusions: &Exclusions) -> Redacted {
-    let excluded: Vec<bool> = session
+/// Screen areas to black out in each step of the raw recording, before steps
+/// that share a screenshot are merged.
+fn step_masks(raw: &Session, redactor: &Redactor, exclusions: &Exclusions) -> Vec<StepMask> {
+    let mut masks: Vec<StepMask> = raw
         .steps
         .iter()
-        .map(|s| exclusions.matches(&s.window))
-        .collect();
-    let mut masks: Vec<StepMask> = excluded
-        .iter()
-        .map(|&blank| StepMask {
-            blank,
+        .map(|s| StepMask {
+            blank: exclusions.matches(&s.window),
             rects: Vec::new(),
         })
         .collect();
@@ -319,7 +332,7 @@ pub fn redact(session: &Session, redactor: &Redactor, exclusions: &Exclusions) -
     // (and the value was typed in earlier ones too). Mask it in every step
     // of the same app, not just the same title: titles often change on edit
     // ("Contact *"). If the window moved, follow it.
-    let sensitive_fields: Vec<(&WindowInfo, Rect)> = session
+    let sensitive_fields: Vec<(&WindowInfo, Rect)> = raw
         .steps
         .iter()
         .filter_map(|s| match &s.action {
@@ -331,7 +344,7 @@ pub fn redact(session: &Session, redactor: &Redactor, exclusions: &Exclusions) -
             _ => None,
         })
         .collect();
-    for (step, mask) in session.steps.iter().zip(&mut masks) {
+    for (step, mask) in raw.steps.iter().zip(&mut masks) {
         for (window, bounds) in &sensitive_fields {
             if step.window.process == window.process {
                 mask.merge(&StepMask {
@@ -342,23 +355,91 @@ pub fn redact(session: &Session, redactor: &Redactor, exclusions: &Exclusions) -
         }
     }
 
-    // Steps can share a screenshot (text entry uses the next click's), so
-    // every step that shows a file gets everything masked in that file.
-    let mut by_file: HashMap<&str, StepMask> = HashMap::new();
-    for (step, mask) in session.steps.iter().zip(&masks) {
+    masks
+}
+
+/// Masks keyed by screenshot file, computed from every raw step (deleted
+/// ones included, so no edit can lift a mask). Steps can share a screenshot
+/// (text entry uses the next click's), so every step that shows a file gets
+/// everything masked in that file.
+fn masks_by_file(raw: &Session, step_masks: &[StepMask]) -> HashMap<String, StepMask> {
+    let mut by_file: HashMap<String, StepMask> = HashMap::new();
+    for (step, mask) in raw.steps.iter().zip(step_masks) {
         if let Some(shot) = &step.screenshot {
-            by_file.entry(&shot.file).or_default().merge(mask);
+            by_file.entry(shot.file.clone()).or_default().merge(mask);
         }
     }
-    for (step, mask) in session.steps.iter().zip(&mut masks) {
-        if let Some(shot) = &step.screenshot {
-            *mask = by_file[shot.file.as_str()].clone();
+    by_file
+}
+
+/// Applies `redactor` and `exclusions` to a copy of `session`.
+pub fn redact(session: &Session, redactor: &Redactor, exclusions: &Exclusions) -> Redacted {
+    redact_edited(session, &Edits::for_session(session), redactor, exclusions)
+        .expect("Edits::for_session always validates against its session")
+}
+
+/// Applies `edits` to `raw`, then redacts the result.
+///
+/// Masks come from the whole raw recording, deleted steps included, and are
+/// keyed by screenshot file: deleting or rearranging steps never lifts a
+/// mask from a screenshot that is still shown. Edited and added text goes
+/// through the same redaction as recorded text.
+pub fn redact_edited(
+    raw: &Session,
+    edits: &Edits,
+    redactor: &Redactor,
+    exclusions: &Exclusions,
+) -> Result<Redacted, EditsError> {
+    // Validates the indices in `edits`; nothing below indexes before this.
+    let mut out = apply_edits(raw, edits)?;
+
+    let raw_masks = step_masks(raw, redactor, exclusions);
+    let mut by_file = masks_by_file(raw, &raw_masks);
+    // Output steps are the non-deleted entries, in order.
+    let mut kept = edits.steps.iter().filter(|e| !e.deleted);
+    // A box drawn on an image applies to every step showing that file, even
+    // when the step it was drawn on is deleted.
+    for entry in &edits.steps {
+        let source = match entry.source {
+            StepSource::Recorded(i) => Some(i),
+            StepSource::Added { screenshot_from } => screenshot_from,
+        };
+        if let Some(shot) = source
+            .and_then(|i| raw.steps.get(i))
+            .and_then(|s| s.screenshot.as_ref())
+        {
+            by_file
+                .entry(shot.file.clone())
+                .or_default()
+                .merge(&StepMask {
+                    blank: false,
+                    rects: entry.redact_boxes.clone(),
+                });
         }
     }
 
-    let mut out = session.clone();
     out.title = redactor.redact_text(&out.title);
-    for (step, &excluded) in out.steps.iter_mut().zip(&excluded) {
+    let mut masks = Vec::with_capacity(out.steps.len());
+    for step in &mut out.steps {
+        let excluded = exclusions.matches(&step.window);
+        let entry = kept.next();
+        // A step with a screenshot gets the mask of its file. Without one
+        // (or if the file were unknown, which cannot happen: edited steps
+        // only show raw screenshots) it keeps its own recorded mask, so
+        // nothing is dropped; an added step has none.
+        let mut mask = step
+            .screenshot
+            .as_ref()
+            .and_then(|s| by_file.get(&s.file))
+            .or_else(|| match entry.map(|e| &e.source) {
+                Some(StepSource::Recorded(i)) => raw_masks.get(*i),
+                _ => None,
+            })
+            .cloned()
+            .unwrap_or_default();
+        mask.blank |= excluded;
+        masks.push(mask);
+
         let redact_text = |s: &str| {
             if excluded && !s.is_empty() {
                 REDACTED.to_string()
@@ -373,11 +454,14 @@ pub fn redact(session: &Session, redactor: &Redactor, exclusions: &Exclusions) -
         if let Action::EnterText { text } = &mut step.action {
             *text = redact_text(text);
         }
+        if let Some(t) = &mut step.text {
+            *t = redact_text(t);
+        }
     }
-    Redacted {
+    Ok(Redacted {
         session: out,
         masks,
-    }
+    })
 }
 
 /// `field` (seen in window `from`) translated to where it is in window
@@ -444,6 +528,7 @@ fn iban_ok(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edits::StepEntry;
     use crate::model::{ElementInfo, MouseButton, Point, Screenshot, Step, Timestamp};
 
     fn r() -> Redactor {
@@ -792,5 +877,149 @@ mod tests {
         let s = session();
         let _ = redact(&s, &r(), &Exclusions::default());
         assert_eq!(s, session());
+    }
+
+    fn entry(source: StepSource) -> StepEntry {
+        StepEntry {
+            source,
+            deleted: false,
+            text: None,
+            redact_boxes: Vec::new(),
+        }
+    }
+
+    fn rect(n: i32) -> Rect {
+        Rect {
+            left: n,
+            top: n,
+            right: n + 5,
+            bottom: n + 5,
+        }
+    }
+
+    #[test]
+    fn deleting_the_typing_step_keeps_the_field_masked() {
+        let mut s = session();
+        s.steps[2].window = s.steps[0].window.clone();
+        for (i, f) in ["a.png", "b.png", "c.png"].iter().enumerate() {
+            s.steps[i].screenshot = shot(f);
+        }
+        let mut edits = Edits::for_session(&s);
+        edits.steps[1].deleted = true;
+        let out = redact_edited(&s, &edits, &r(), &Exclusions::default()).unwrap();
+        let field = s.steps[1].element.as_ref().unwrap().bounds.unwrap();
+        assert_eq!(out.session.steps.len(), 2);
+        assert_eq!(out.masks.len(), 2);
+        assert_eq!(out.masks[0].rects, vec![field]);
+        assert_eq!(out.masks[1].rects, vec![field]);
+    }
+
+    #[test]
+    fn drawn_box_masks_every_step_showing_that_file() {
+        let mut s = session();
+        s.steps[1].screenshot = shot("shots/0002.png");
+        s.steps[2].screenshot = shot("shots/0002.png");
+        let mut edits = Edits::for_session(&s);
+        edits.steps[2].redact_boxes = vec![rect(300)];
+        let out = redact_edited(&s, &edits, &Redactor::disabled(), &Exclusions::default()).unwrap();
+        assert!(out.masks[1].rects.contains(&rect(300)));
+        assert!(out.masks[2].rects.contains(&rect(300)));
+        assert!(out.masks[0].rects.is_empty());
+    }
+
+    #[test]
+    fn box_on_a_deleted_step_still_masks_the_shared_file() {
+        let mut s = session();
+        s.steps[1].screenshot = shot("shots/0002.png");
+        s.steps[2].screenshot = shot("shots/0002.png");
+        let mut edits = Edits::for_session(&s);
+        edits.steps[2].redact_boxes = vec![rect(300)];
+        edits.steps[2].deleted = true;
+        let out = redact_edited(&s, &edits, &Redactor::disabled(), &Exclusions::default()).unwrap();
+        assert_eq!(out.masks.len(), 2);
+        assert!(out.masks[1].rects.contains(&rect(300)));
+    }
+
+    #[test]
+    fn override_text_is_redacted() {
+        let s = session();
+        let mut edits = Edits::for_session(&s);
+        edits.steps[0].text = Some("Send it to jane@example.com".into());
+        let out = redact_edited(&s, &edits, &r(), &Exclusions::default()).unwrap();
+        assert_eq!(
+            out.session.steps[0].text.as_deref(),
+            Some("Send it to [REDACTED]")
+        );
+    }
+
+    #[test]
+    fn always_black_out_terms_are_literal_and_case_insensitive() {
+        let r = Redactor::new(&[]).unwrap().with_terms(&[
+            "PN-1234 (rev.A)".into(),
+            "asml".into(),
+            "  ".into(),
+        ]);
+        assert_eq!(
+            r.redact_text("ASML part pn-1234 (REV.A) ok"),
+            "[REDACTED] part [REDACTED] ok"
+        );
+        assert_eq!(r.redact_text("PN-1234 revXA"), "PN-1234 revXA");
+        assert_eq!(r.redact_text("nothing here"), "nothing here");
+    }
+
+    #[test]
+    fn borrowed_screenshot_of_excluded_window_is_blank() {
+        let mut s = session();
+        s.steps[2].window.title = "KeePass".into();
+        s.steps[2].screenshot = shot("shots/0003.png");
+        let mut edits = Edits::for_session(&s);
+        edits.steps.push(entry(StepSource::Added {
+            screenshot_from: Some(2),
+        }));
+        let ex = Exclusions {
+            titles: vec!["KeePass".into()],
+            ..Default::default()
+        };
+        let out = redact_edited(&s, &edits, &r(), &ex).unwrap();
+        assert_eq!(out.session.steps.len(), 4);
+        assert!(out.masks[3].blank);
+    }
+
+    #[test]
+    fn added_step_without_screenshot_is_blank_when_its_window_is_excluded() {
+        let mut s = session();
+        s.steps[2].window.title = "KeePass".into();
+        let mut edits = Edits::for_session(&s);
+        edits.steps.push(entry(StepSource::Added {
+            screenshot_from: None,
+        }));
+        edits.steps[3].text = Some("note".into());
+        let ex = Exclusions {
+            titles: vec!["KeePass".into()],
+            ..Default::default()
+        };
+        let out = redact_edited(&s, &edits, &r(), &ex).unwrap();
+        assert!(out.masks[3].blank);
+        assert_eq!(out.session.steps[3].text.as_deref(), Some(REDACTED));
+    }
+
+    #[test]
+    fn invalid_edits_are_an_error_not_a_panic() {
+        let s = session();
+        let mut edits = Edits::for_session(&s);
+        edits.steps[0].source = StepSource::Recorded(99);
+        assert!(redact_edited(&s, &edits, &r(), &Exclusions::default()).is_err());
+    }
+
+    #[test]
+    fn redact_matches_redact_edited_without_edits() {
+        let mut s = session();
+        s.steps[1].screenshot = shot("shots/0002.png");
+        s.steps[2].screenshot = shot("shots/0002.png");
+        let ex = Exclusions::default();
+        let a = redact(&s, &r(), &ex);
+        let b = redact_edited(&s, &Edits::for_session(&s), &r(), &ex).unwrap();
+        assert_eq!(a.session, b.session);
+        assert_eq!(a.masks, b.masks);
     }
 }
