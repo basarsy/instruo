@@ -70,8 +70,18 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
 | Command | What it does |
 |---|---|
 | `instruo record [--title T] [--out DIR] [--duration SECS] [--max-clicks N]` | Record until Ctrl+Shift+F9, Ctrl+C, or a limit |
-| `instruo export <session> [--docx FILE] [--md DIR] [--doc-number] [--revision] [--author] [--full-screen]` | Export (defaults to `<session>/procedure.docx`) |
-| `instruo show <session>` | Print the recorded steps |
+| `instruo export <session> [--docx FILE] [--md DIR] [--doc-number] [--revision] [--author] [--full-screen] [--ignore-edits]` | Export (defaults to `<session>/procedure.docx`) |
+| `instruo show <session> [--ignore-edits]` | Print the steps (with edits applied) |
+
+### Edited recordings
+
+An `edits.json` next to `session.json` (written by the upcoming editor) is
+applied by `export` and `show`: deleted, reordered, reworded and added steps,
+document details and extra black-out terms. The recording itself (`session.json`
+and the screenshots) is never changed. `--ignore-edits` exports the recording
+as recorded. Edited text and document details are redacted like recorded
+text. An `edits.json` that cannot be read stops the command; it is never
+replaced.
 
 ### Redaction
 

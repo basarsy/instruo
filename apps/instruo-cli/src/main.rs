@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 use instruo_capture::{Ocr, RecordOptions, RecorderEvent, STOP_HOTKEY_LABEL};
 use instruo_core::{
     Point, Rect, Session,
+    edits::{Edits, apply_edits},
     redact::{self, Exclusions, Redacted, Redactor},
     text,
 };
@@ -67,11 +68,31 @@ enum Command {
         /// Keep whole-monitor screenshots instead of cropping to the window.
         #[arg(long)]
         full_screen: bool,
+        /// Export the recording as recorded: do not apply edits.json.
+        #[arg(long)]
+        ignore_edits: bool,
         #[command(flatten)]
         redact: RedactArgs,
     },
     /// Print the steps of a session as text.
-    Show { session: PathBuf },
+    Show {
+        session: PathBuf,
+        /// Show the recording as recorded: do not apply edits.json.
+        #[arg(long)]
+        ignore_edits: bool,
+    },
+}
+
+const EDITS_HINT: &str =
+    "reading edits.json (pass --ignore-edits to export the recording as recorded)";
+
+/// Loads `edits.json`, or the as-recorded edits with `ignore`. An unreadable
+/// or newer file is an error and is never replaced.
+fn load_edits(session_dir: &Path, session: &Session, ignore: bool) -> Result<Edits> {
+    if ignore {
+        return Ok(Edits::for_session(session));
+    }
+    Edits::load(session_dir, session).context(EDITS_HINT)
 }
 
 /// Redaction is on by default: email addresses, payment card numbers and
@@ -100,29 +121,44 @@ struct RedactArgs {
 }
 
 impl RedactArgs {
-    fn apply(self, session_dir: &Path, session: &Session) -> Result<Redacted> {
+    /// Redacts the recording with `edits` applied. Returns the redactor too,
+    /// so the document fields can go through it.
+    fn apply(
+        self,
+        session_dir: &Path,
+        raw: &Session,
+        edits: &Edits,
+    ) -> Result<(Redacted, Redactor)> {
         let redactor = if self.no_redact {
             Redactor::disabled()
         } else {
-            Redactor::new(&self.redact_pattern).context("invalid --redact-pattern")?
+            Redactor::new(&self.redact_pattern)
+                .context("invalid --redact-pattern")?
+                .with_terms(&edits.redaction.always_black_out)
         };
         let exclusions = Exclusions {
             titles: self.exclude_window,
             processes: self.exclude_process,
         };
-        let mut redacted = redact::redact(session, &redactor, &exclusions);
+        let mut redacted =
+            redact::redact_edited(raw, edits, &redactor, &exclusions).context(EDITS_HINT)?;
+        if redacted.session().steps.is_empty() {
+            bail!("session has no steps");
+        }
         if self.no_redact {
-            return Ok(redacted);
+            return Ok((redacted, redactor));
         }
         if self.no_ocr {
             eprintln!(
                 "note: --no-ocr: other text visible in screenshots is not redacted; \
                  review the images before sharing."
             );
-            return Ok(redacted);
+            return Ok((redacted, redactor));
         }
-        mask_screenshot_text(session_dir, session, &redactor, &mut redacted)?;
-        Ok(redacted)
+        // The edited session's files are exactly what the export renders.
+        let edited = redacted.session().clone();
+        mask_screenshot_text(session_dir, &edited, &redactor, &mut redacted)?;
+        Ok((redacted, redactor))
     }
 }
 
@@ -192,6 +228,7 @@ fn main() -> Result<()> {
             revision,
             author,
             full_screen,
+            ignore_edits,
             redact,
         } => {
             let opts = ExportOptions {
@@ -204,9 +241,12 @@ fn main() -> Result<()> {
                 },
                 ..Default::default()
             };
-            export(&session, docx, md, redact, &opts)
+            export(&session, docx, md, ignore_edits, redact, opts)
         }
-        Command::Show { session } => show(&session),
+        Command::Show {
+            session,
+            ignore_edits,
+        } => show(&session, ignore_edits),
     }
 }
 
@@ -277,21 +317,32 @@ fn export(
     session_dir: &Path,
     docx: Option<PathBuf>,
     md: Option<PathBuf>,
+    ignore_edits: bool,
     redact: RedactArgs,
-    opts: &ExportOptions,
+    mut opts: ExportOptions,
 ) -> Result<()> {
-    let session = Session::load(session_dir)
+    let raw = Session::load(session_dir)
         .with_context(|| format!("loading session from {}", session_dir.display()))?;
-    if session.steps.is_empty() {
-        bail!("session has no steps");
-    }
-    for path in instruo_export::missing_screenshots(session_dir, &session) {
+    let edits = load_edits(session_dir, &raw, ignore_edits)?;
+    let (session, redactor) = redact.apply(session_dir, &raw, &edits)?;
+    for path in instruo_export::missing_screenshots(session_dir, session.session()) {
         eprintln!(
             "warning: missing screenshot {}; that step is exported without an image",
             path.display()
         );
     }
-    let session = redact.apply(session_dir, &session)?;
+    // A flag overrides the file's value when given. The exporters do not
+    // redact these fields, so they all go through the redactor here.
+    let doc = &edits.document;
+    let pick =
+        |flag: &str, file: &str| redactor.redact_text(if flag.is_empty() { file } else { flag });
+    opts.doc_number = pick(&opts.doc_number, &doc.doc_number);
+    opts.revision = pick(&opts.revision, &doc.revision);
+    opts.author = pick(&opts.author, &doc.author);
+    opts.purpose = redactor.redact_text(&doc.purpose);
+    opts.scope = redactor.redact_text(&doc.scope);
+    opts.prerequisites = redactor.redact_text(&doc.prerequisites);
+    let opts = &opts;
     let docx = match (&docx, &md) {
         (None, None) => Some(session_dir.join("procedure.docx")),
         _ => docx,
@@ -307,9 +358,11 @@ fn export(
     Ok(())
 }
 
-fn show(session_dir: &Path) -> Result<()> {
-    let session = Session::load(session_dir)
+fn show(session_dir: &Path, ignore_edits: bool) -> Result<()> {
+    let raw = Session::load(session_dir)
         .with_context(|| format!("loading session from {}", session_dir.display()))?;
+    let edits = load_edits(session_dir, &raw, ignore_edits)?;
+    let session = apply_edits(&raw, &edits).context(EDITS_HINT)?;
     println!("{}\n", session.title);
     for (i, step) in session.steps.iter().enumerate() {
         println!(
