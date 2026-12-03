@@ -3,6 +3,7 @@
 //! path `instruo export` takes.
 
 use std::{
+    os::windows::process::CommandExt,
     path::PathBuf,
     process::Command,
     sync::mpsc::{Receiver, channel},
@@ -37,7 +38,11 @@ enum Stage {
         allow: bool,
         result: Receiver<Result<PathBuf, (String, bool)>>,
     },
-    Done(PathBuf),
+    Done {
+        path: PathBuf,
+        /// Explorer could not be started for Open or Show in folder.
+        error: Option<String>,
+    },
     Failed(String),
 }
 
@@ -100,7 +105,7 @@ impl ExportUi {
         } = stage
         {
             match result.try_recv() {
-                Ok(Ok(path)) => *stage = Stage::Done(path),
+                Ok(Ok(path)) => *stage = Stage::Done { path, error: None },
                 Ok(Err((error, true))) => {
                     *stage = Stage::Confirm {
                         format: *format,
@@ -166,17 +171,31 @@ impl ExportUi {
                         ui.label("Exporting…");
                     });
                 }
-                Stage::Done(path) => {
+                Stage::Done { path, error } => {
                     ui.label(format!("Exported to {}", path.display()));
+                    if let Some(error) = error {
+                        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                    }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
+                        // Only a failure to start explorer.exe is reported:
+                        // it exits with 1 even on success.
+                        let mut spawned = None;
                         if ui.button("Open").clicked() {
-                            // explorer.exe exits with 1 even on success.
-                            let _ = Command::new("explorer").arg(&*path).spawn();
+                            spawned = Some(Command::new("explorer").arg(&*path).spawn());
                         }
                         if ui.button("Show in folder").clicked() {
-                            let select = format!("/select,{}", path.display());
-                            let _ = Command::new("explorer").arg(select).spawn();
+                            // Explorer parses its own command line: the
+                            // quotes keep a path with spaces or commas whole.
+                            let select = format!("/select,\"{}\"", path.display());
+                            spawned = Some(Command::new("explorer").raw_arg(select).spawn());
+                        }
+                        match spawned {
+                            Some(Err(e)) => {
+                                *error = Some(format!("Explorer can't be started: {e}"))
+                            }
+                            Some(Ok(_)) => *error = None,
+                            None => {}
                         }
                         if ui.button("Close").clicked() {
                             next = Some(None);
