@@ -45,7 +45,7 @@ confidence-threshold = 0.9
 exceptions = []
 
 [licenses.private]
-# Workspace crates are `publish = false` and not yet licensed.
+# Workspace crates are `publish = false` (MIT, see LICENSE).
 ignore = true
 
 [bans]
