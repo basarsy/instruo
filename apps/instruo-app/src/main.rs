@@ -10,6 +10,10 @@ use std::{
 mod gui;
 
 fn main() -> ExitCode {
+    // Before any window or monitor call: the recorder works in physical
+    // pixels. An error means it is already set, which is fine.
+    #[cfg(windows)]
+    let _ = instruo_capture::enable_dpi_awareness();
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     if first.as_deref() == Some("--self-test".as_ref()) {
