@@ -6,6 +6,7 @@ mod screen;
 mod uia;
 
 use std::{
+    collections::HashSet,
     fs,
     path::PathBuf,
     sync::{atomic::Ordering, mpsc},
@@ -30,7 +31,7 @@ use windows::Win32::{
     },
 };
 
-use crate::{RecordOptions, RecorderEvent, StopFlag};
+use crate::{RecordOptions, RecorderEvent, StopFlag, lookup};
 use field::FieldValue;
 use hook::{HookEvent, InputHook};
 use sampler::FieldSampler;
@@ -216,6 +217,9 @@ struct Recorder<'a, F> {
     sampler: FieldSampler,
     /// Report per-click timing (`INSTRUO_TRACE_TIMING`).
     trace: bool,
+    /// Top-level windows clicked at least once: only the first click into a
+    /// window can meet a tree that is not built yet (see `crate::lookup`).
+    clicked_windows: HashSet<isize>,
 }
 
 pub fn record(
@@ -252,6 +256,7 @@ pub fn record(
         unsaved_clicks: 0,
         sampler: FieldSampler::start()?,
         trace: std::env::var_os("INSTRUO_TRACE_TIMING").is_some(),
+        clicked_windows: HashSet::new(),
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
@@ -328,6 +333,32 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         let _ = screen::capture_monitor_at(pt);
     }
 
+    /// On the first click into a window, repeats a lookup that returned a
+    /// page-sized pane or document until the app has built its UI Automation
+    /// tree (see `crate::lookup`). Gives up after a few tries, keeping the
+    /// first answer: a click on a page's empty background looks the same.
+    fn settle_first_lookup(
+        &self,
+        pt: Point,
+        root: HWND,
+        first: Option<IUIAutomationElement>,
+    ) -> Option<IUIAutomationElement> {
+        let el = first?;
+        let window = screen::window_info(root).bounds;
+        if !lookup::looks_unbuilt(uia::is_container(&el), uia::bounds(&el), window) {
+            return Some(el);
+        }
+        for _ in 0..lookup::RETRY_MAX {
+            std::thread::sleep(lookup::RETRY_INTERVAL);
+            if let Some(again) = self.uia.element_at(pt)
+                && !self.uia.same_element(&el, &again)
+            {
+                return Some(again);
+            }
+        }
+        Some(el)
+    }
+
     fn on_click(
         &mut self,
         button: instruo_core::MouseButton,
@@ -343,7 +374,12 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         // on button-up, which gives us a head start. The previous field's
         // value comes from the sampler as of this click, not a (possibly
         // post-click) re-read.
-        let element = self.uia.element_at(pt);
+        let mut element = self.uia.element_at(pt);
+        if let Some(root) = root
+            && self.clicked_windows.insert(root.0 as isize)
+        {
+            element = self.settle_first_lookup(pt, root, element);
+        }
         timing.mark("element");
         // The clicked field's value is read first, before the slower
         // screenshot and property reads, so the user has had as little time
