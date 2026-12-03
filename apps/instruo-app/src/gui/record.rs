@@ -29,6 +29,8 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 const BAR_SIZE: Vec2 = vec2(420.0, 64.0);
 /// Gap between the bar and the monitor's edges, in points.
 const BAR_MARGIN: f32 = 16.0;
+/// The Stop button's size, in points.
+const STOP_SIZE: Vec2 = vec2(72.0, 32.0);
 /// How long closing the window waits for `record` to save.
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
@@ -158,17 +160,15 @@ impl Recording {
         let stopping = *self.recorder.state() == RecState::Stopping;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                let stop_size = vec2(72.0, 32.0);
-                let label_width = ui.available_width() - stop_size.x - ui.spacing().item_spacing.x;
                 let label = ui.add_sized(
-                    [label_width, ui.available_height()],
+                    [label_width(ui), ui.available_height()],
                     egui::Label::new(self.recorder.label()).wrap(),
                 );
                 if !self.warnings.is_empty() {
                     label.on_hover_text(self.warnings.join("\n"));
                 }
                 let stop = ui.add_enabled_ui(!stopping, |ui| {
-                    ui.add_sized(stop_size, egui::Button::new("Stop"))
+                    ui.add_sized(STOP_SIZE, egui::Button::new("Stop"))
                 });
                 if stop.inner.clicked() {
                     self.request_stop();
@@ -359,6 +359,11 @@ impl SavedWindow {
     }
 }
 
+/// The label's width in the bar's row, left of the Stop button.
+fn label_width(ui: &egui::Ui) -> f32 {
+    ui.available_width() - STOP_SIZE.x - ui.spacing().item_spacing.x
+}
+
 /// Where the bar (outer size `bar`) goes in the work area `work`: bottom
 /// centre, [`BAR_MARGIN`] above the taskbar, kept on screen.
 fn bar_origin(work: Rect, bar: Vec2) -> Pos2 {
@@ -413,6 +418,51 @@ mod tests {
         // Too small for the bar: kept at the top-left corner, on screen.
         let work = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 90.0));
         assert_eq!(bar_origin(work, bar), pos2(0.0, 0.0));
+    }
+
+    /// The longest label the bar shows, with the app's fonts at the
+    /// default size: at most two lines, all of it inside the bar.
+    #[test]
+    fn longest_bar_label_fits_in_two_lines() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(super::super::fonts::load().expect("Windows has Segoe UI or Arial"));
+        let label = format!(
+            "Recording… 9999 steps · Stop with the Stop button; {} is used by another app.",
+            instruo_app::recording::STOP_HOTKEY
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, BAR_SIZE)),
+            ..Default::default()
+        };
+        let mut measured = None;
+        // New fonts take effect from the second pass.
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let width = label_width(ui);
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let galley = ui.ctx().fonts_mut(|f| {
+                            f.layout(label.clone(), font, egui::Color32::WHITE, width)
+                        });
+                        measured = Some((
+                            galley.rows.len(),
+                            galley.size(),
+                            width,
+                            ui.available_height(),
+                        ));
+                    });
+                });
+            });
+            // No renderer takes the font texture here.
+            output.textures_delta.clear();
+        }
+        let (rows, size, width, height) = measured.unwrap();
+        assert!(rows <= 2, "{rows} lines");
+        assert!(
+            size.x <= width && size.y <= height,
+            "{size:?} in {width} × {height}"
+        );
     }
 
     #[test]

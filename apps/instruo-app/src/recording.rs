@@ -115,7 +115,7 @@ impl Recorder {
                     format!("Recording… {count} · Stop: {STOP_HOTKEY}")
                 } else {
                     format!(
-                        "Recording… {count} · Stop with the button below; \
+                        "Recording… {count} · Stop with the Stop button; \
                          {STOP_HOTKEY} is used by another app."
                     )
                 }
@@ -227,11 +227,11 @@ mod tests {
         let r = recording(3, false);
         assert_eq!(
             r.label(),
-            "Recording… 3 steps · Stop with the button below; Ctrl+Shift+F9 is used by another app."
+            "Recording… 3 steps · Stop with the Stop button; Ctrl+Shift+F9 is used by another app."
         );
         assert_eq!(
             recording(1, false).label(),
-            "Recording… 1 step · Stop with the button below; Ctrl+Shift+F9 is used by another app."
+            "Recording… 1 step · Stop with the Stop button; Ctrl+Shift+F9 is used by another app."
         );
     }
 
