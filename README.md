@@ -92,6 +92,8 @@ same recordings.
 
 `instruo-app.exe` opens on a list of your recordings.
 
+![The home screen: a title field, the Record button and the list of recordings](docs/images/app-home.png)
+
 **Record**
 
 1. Type what you are documenting (for example "Register a new supplier")
@@ -114,6 +116,8 @@ if it had already started, what was recorded so far is kept.
 **Open a folder…**, or from the command line with `instruo edit <session>`.
 
 **Edit**
+
+![The editor: the steps on the left, with a deleted step that can be restored and an added step; the selected step's sentence and its screenshot, with blacked-out fields, on the right](docs/images/app-editor.png)
 
 The left side lists the steps as they will be exported. Click a step to:
 
@@ -141,6 +145,8 @@ your "always black out" terms, remove it in **Details**.
 Scope and Prerequisites, plus **Always black out**: words or numbers to hide
 everywhere, such as a customer name (not case-sensitive). Changes there are
 kept when you click **Save** in that window.
+
+![The Details window: title, document number, revision, author, Purpose, Scope, Prerequisites and Always black out](docs/images/app-details.png)
 
 **Export**
 
