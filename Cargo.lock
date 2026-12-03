@@ -1483,7 +1483,6 @@ dependencies = [
  "eframe",
  "instruo-capture",
  "instruo-core",
- "instruo-export",
  "rfd",
 ]
 
