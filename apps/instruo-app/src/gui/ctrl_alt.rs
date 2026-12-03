@@ -57,6 +57,11 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
 /// Puts each dropped character back after the next Ctrl+Alt key press, in
 /// order, and takes Ctrl and Alt off that key press. A character without
 /// such a key press (e.g. its key has no egui name) goes at the end.
+///
+/// A character egui-winit did deliver is not added again: one already
+/// following its key press (before the next key press), or, without a key
+/// press, already in the rest of the frame. Today it never is, but a newer
+/// egui-winit may deliver it (see `.github/dependabot.yml`).
 pub fn restore(events: &mut Vec<Event>, dropped: impl IntoIterator<Item = String>) {
     let mut from = 0;
     for text in dropped {
@@ -75,12 +80,29 @@ pub fn restore(events: &mut Vec<Event>, dropped: impl IntoIterator<Item = String
                         ..*modifiers
                     };
                 }
-                events.insert(i + 1, Event::Text(text));
-                from = i + 2;
+                let delivered = events[i + 1..]
+                    .iter()
+                    .take_while(|e| !matches!(e, Event::Key { pressed: true, .. }))
+                    .position(|e| *e == Event::Text(text.clone()));
+                match delivered {
+                    Some(j) => from = i + 1 + j + 1,
+                    None => {
+                        events.insert(i + 1, Event::Text(text));
+                        from = i + 2;
+                    }
+                }
             }
             None => {
-                events.push(Event::Text(text));
-                from = events.len();
+                let delivered = events[from..]
+                    .iter()
+                    .position(|e| *e == Event::Text(text.clone()));
+                match delivered {
+                    Some(j) => from += j + 1,
+                    None => {
+                        events.push(Event::Text(text));
+                        from = events.len();
+                    }
+                }
             }
         }
     }
@@ -192,5 +214,37 @@ mod tests {
         let mut events = vec![key(Key::A, true, Modifiers::NONE), text("a")];
         restore(&mut events, ["€".to_string()]);
         assert_eq!(texts(&events), "a€");
+    }
+
+    /// A later egui-winit that delivers the text itself: nothing doubles,
+    /// and the key still loses Ctrl and Alt.
+    #[test]
+    fn text_already_delivered_is_not_doubled() {
+        // After its key press.
+        let mut events = vec![
+            key(Key::I, true, CTRL_ALT),
+            text("i"),
+            key(Key::I, false, CTRL_ALT),
+            key(Key::Q, true, CTRL_ALT),
+            text("@"),
+            key(Key::Q, false, CTRL_ALT),
+        ];
+        restore(&mut events, ["i".to_string(), "@".to_string()]);
+        assert_eq!(texts(&events), "i@");
+        assert_eq!(events[0], key(Key::I, true, Modifiers::NONE));
+        assert_eq!(events[3], key(Key::Q, true, Modifiers::NONE));
+        // The same character typed normally before does not count.
+        let mut events = vec![
+            key(Key::I, true, Modifiers::NONE),
+            text("i"),
+            key(Key::I, true, CTRL_ALT),
+            key(Key::I, false, CTRL_ALT),
+        ];
+        restore(&mut events, ["i".to_string()]);
+        assert_eq!(texts(&events), "ii");
+        // Without a key press: already in the frame.
+        let mut events = vec![key(Key::A, true, Modifiers::NONE), text("€")];
+        restore(&mut events, ["€".to_string()]);
+        assert_eq!(texts(&events), "€");
     }
 }
