@@ -7,7 +7,9 @@ use std::{
 };
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
-use instruo_app::doc::{CHANGED_ELSEWHERE, Doc, Row, edited_index, redacted_sentences};
+use instruo_app::doc::{
+    CHANGED_ELSEWHERE, Doc, EntryKey, Row, edited_index, entry_key, find_entry, redacted_sentences,
+};
 
 use super::{
     canvas::{Action, Canvas},
@@ -27,8 +29,13 @@ const TYPING_IDLE: Duration = Duration::from_secs(1);
 
 pub struct Editor {
     pub doc: Doc,
-    /// The selected entry; never a deleted one.
+    /// The selected entry; never a deleted one. Set through `set_selected`.
     selected: Option<usize>,
+    /// The step `selected` shows, so that it stays selected when undo,
+    /// redo or a reset move it to another index.
+    selected_key: Option<EntryKey>,
+    /// The doc version `selected` was last checked against.
+    selected_at: u64,
     /// The text box contents for `selected`.
     text: String,
     /// The `(entry, doc version)` `text` was loaded from.
@@ -56,9 +63,13 @@ impl Editor {
             Arc::new(doc.raw.clone()),
             ocr.cache.clone(),
         );
+        let selected_key = selected.and_then(|e| entry_key(&doc.edits, e));
+        let selected_at = doc.version();
         Editor {
             doc,
             selected,
+            selected_key,
+            selected_at,
             text: String::new(),
             text_from: None,
             focus_text: false,
@@ -81,7 +92,7 @@ impl Editor {
         // committed text equals what it holds (see `sync_text`).
         self.doc.commit_pending_if_idle(Instant::now(), TYPING_IDLE);
         let rows = self.doc.rows();
-        self.keep_selection_valid(&rows);
+        self.follow_selection(&rows);
         self.sync_text();
         self.sync_redacted();
         let version_at_start = self.doc.version();
@@ -149,14 +160,37 @@ impl Editor {
         }
     }
 
-    /// Undoing an add or a reset can remove or shift entries; keep the
-    /// selection on an entry that exists and is not deleted.
-    fn keep_selection_valid(&mut self, rows: &[Row]) {
+    /// Undo, redo or a reset can insert, remove or shift entries: keep the
+    /// selection on the same step, wherever it now is. If that step is gone
+    /// or deleted, select the nearest one that is not.
+    fn follow_selection(&mut self, rows: &[Row]) {
+        let selectable = |i: usize| rows.get(i).is_some_and(|r| !r.deleted);
+        if self.doc.version() != self.selected_at {
+            let found = self
+                .selected_key
+                .as_ref()
+                .and_then(|k| find_entry(&self.doc.edits, k));
+            self.selected = match (found, self.selected) {
+                (Some(i), _) if selectable(i) => Some(i),
+                (Some(i), _) => nearest_selectable(rows, i),
+                (None, Some(old)) if selectable(old) => Some(old),
+                (None, Some(old)) => nearest_selectable(rows, old),
+                (None, None) => rows.iter().find(|r| !r.deleted).map(|r| r.entry),
+            };
+        }
         if let Some(entry) = self.selected
-            && rows.get(entry).is_none_or(|r| r.deleted)
+            && !selectable(entry)
         {
             self.selected = nearest_selectable(rows, entry);
         }
+        self.set_selected(self.selected);
+    }
+
+    /// Selects `entry` and remembers which step it is.
+    fn set_selected(&mut self, entry: Option<usize>) {
+        self.selected = entry;
+        self.selected_key = entry.and_then(|e| entry_key(&self.doc.edits, e));
+        self.selected_at = self.doc.version();
     }
 
     /// Reloads the text box when the selection or the document changed.
@@ -194,7 +228,7 @@ impl Editor {
     fn select(&mut self, entry: usize) {
         if self.selected != Some(entry) {
             self.doc.commit_pending();
-            self.selected = Some(entry);
+            self.set_selected(Some(entry));
         }
     }
 
@@ -389,7 +423,8 @@ impl Editor {
                 .clicked()
                 && self.doc.delete(entry)
             {
-                self.selected = nearest_selectable(&self.doc.rows(), entry);
+                let next = nearest_selectable(&self.doc.rows(), entry);
+                self.set_selected(next);
             }
         });
 

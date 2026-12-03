@@ -92,6 +92,33 @@ pub fn redacted_sentences(doc: &Doc) -> Vec<Option<String>> {
         .collect()
 }
 
+/// Identifies an entry across changes that insert or remove entries: its
+/// source, and how many earlier entries have the same source (several added
+/// notes can share one).
+pub type EntryKey = (StepSource, usize);
+
+/// The key of `entry`, or `None` when out of range.
+pub fn entry_key(edits: &Edits, entry: usize) -> Option<EntryKey> {
+    let source = &edits.steps.get(entry)?.source;
+    let occurrence = edits.steps[..entry]
+        .iter()
+        .filter(|e| e.source == *source)
+        .count();
+    Some((source.clone(), occurrence))
+}
+
+/// The entry with `key` (see [`entry_key`]), if it still exists.
+pub fn find_entry(edits: &Edits, key: &EntryKey) -> Option<usize> {
+    let (source, occurrence) = key;
+    edits
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.source == *source)
+        .nth(*occurrence)
+        .map(|(i, _)| i)
+}
+
 /// Size and modification time of a file, to notice changes made elsewhere.
 type FileStamp = (u64, Option<SystemTime>);
 
@@ -1142,6 +1169,47 @@ mod tests {
         assert_eq!(doc.add_after(0, String::new(), None), Some(1));
         doc.set_pending_text(1, "Note".into());
         assert!(!doc.can_reset_text(1));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn selection_follows_step_after_undo() {
+        let dir = temp_session("follow");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.add_after(0, "Note".into(), None), Some(1));
+        // Select recorded step 2, now at entry 3.
+        let key = entry_key(&doc.edits, 3).unwrap();
+        assert_eq!(key, (StepSource::Recorded(2), 0));
+        assert_eq!(find_entry(&doc.edits, &key), Some(3));
+        assert!(doc.undo());
+        assert_eq!(find_entry(&doc.edits, &key), Some(2));
+        assert!(doc.redo());
+        assert_eq!(find_entry(&doc.edits, &key), Some(3));
+        // The added note no longer exists after undo.
+        let note = entry_key(&doc.edits, 1).unwrap();
+        assert!(doc.undo());
+        assert_eq!(find_entry(&doc.edits, &note), None);
+        assert_eq!(entry_key(&doc.edits, 9), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn find_entry_tells_apart_notes_with_the_same_source() {
+        let dir = temp_session("dupes");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.add_after(0, "First".into(), None), Some(1));
+        assert_eq!(doc.add_after(2, "Second".into(), None), Some(3));
+        let added = StepSource::Added {
+            screenshot_from: None,
+        };
+        let second = entry_key(&doc.edits, 3).unwrap();
+        assert_eq!(second, (added.clone(), 1));
+        assert_eq!(find_entry(&doc.edits, &(added.clone(), 0)), Some(1));
+        assert_eq!(find_entry(&doc.edits, &second), Some(3));
+        assert_eq!(find_entry(&doc.edits, &(added, 2)), None);
+        // Undoing the second note leaves only the first.
+        assert!(doc.undo());
+        assert_eq!(find_entry(&doc.edits, &second), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
