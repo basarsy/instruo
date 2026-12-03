@@ -42,6 +42,8 @@ allow = [
     "Unlicense",
     # ISC: libloading (via wgpu), MIT-equivalent.
     "ISC",
+    # BSL-1.0: clipboard-win, error-code (via arboard, the clipboard), Boost licence.
+    "BSL-1.0",
 ]
 confidence-threshold = 0.9
 exceptions = []

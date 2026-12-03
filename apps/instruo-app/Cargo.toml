@@ -23,7 +23,7 @@ instruo-export = { version = "0.1.0", path = "../../crates/instruo-export" }
 jiff = "1.1.0"
 
 [target.'cfg(windows)'.dependencies]
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "wgpu"] }
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "wgpu", "clipboard"] }
 rfd = { version = "0.18.0", default-features = false }
 
 [dev-dependencies]
