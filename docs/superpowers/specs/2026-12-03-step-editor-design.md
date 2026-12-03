@@ -4,7 +4,7 @@ Status: draft for review · 2026-12-03 · Roadmap item 1
 
 ## Intent
 
-A Quality Engineer records a task with sop-recorder and wants to send out a
+A Quality Engineer records a task with Instruo and wants to send out a
 clean work instruction. Today the only way to fix what the recorder got
 wrong is to edit `session.json` by hand or accept it. The editor is a quick
 review-and-fix pass over a fresh recording, done by **the person who just
@@ -59,7 +59,7 @@ should be a small addition later.
 
 - Windows 10/11 x64; per-monitor DPI aware, like the recorder.
 - Pure Rust; the existing CI gates (fmt, clippy `-D warnings`, tests,
-  Linux portability of `sop-core`/`sop-export`, cargo-deny, commit policy)
+  Linux portability of `instruo-core`/`instruo-export`, cargo-deny, commit policy)
   apply unchanged.
 - Permissive licences only (deny.toml).
 - Has to run where GPU drivers are poor (VMs, remote desktops): rendering
@@ -69,9 +69,9 @@ should be a small addition later.
 
 | | Approach | Trade-off |
 |---|---|---|
-| **A (chosen)** | **egui/eframe**, pure Rust, shipped in the same zip | Single toolchain; no browser engine; reuses `sop-export` rendering directly; network ban stays checkable. Looks plainer than a web UI. |
+| **A (chosen)** | **egui/eframe**, pure Rust, shipped in the same zip | Single toolchain; no browser engine; reuses `instruo-export` rendering directly; network ban stays checkable. Looks plainer than a web UI. |
 | B | Tauri 2 (the roadmap's original pick) | Most polished UI, but adds an npm front end, depends on WebView2, and its embedded browser can make network requests, so the offline guarantee is no longer something the build checks. |
-| C | Local web page served by `sop`, or Slint, or native WinUI | Dropped: a local HTTP server conflicts with the privacy stance; Slint's licence isn't permissive; WinUI ties all UI code to Windows. |
+| C | Local web page served by `instruo`, or Slint, or native WinUI | Dropped: a local HTTP server conflicts with the privacy stance; Slint's licence isn't permissive; WinUI ties all UI code to Windows. |
 
 The user left the choice to us. A was picked for the target environment:
 locked-down laptops where a single exe without new runtimes has the best
@@ -82,20 +82,24 @@ the network" must be easy to show to a security reviewer.
 
 ### Shape of the app
 
-- A second binary, **`sop-recorder.exe`**, built as a GUI (Windows
-  subsystem, so no console window) from a new crate `apps/sop-app`. It
-  ships in the release zip next to `sop.exe`. `sop.exe` stays the CLI for
-  scripting and CI.
+- A second binary, **`instruo-app.exe`**, built as a GUI (Windows
+  subsystem, so no console window) from a new crate `apps/instruo-app`.
+  It ships in the release zip next to the CLI, `instruo.exe`, which stays
+  for scripting and CI. The two names must differ by more than case,
+  because Windows file names are case-insensitive. The release zip has to
+  make the GUI the obvious thing to double-click (for example, a short
+  "Start here" line in the README, or the CLI in a `cli\` subfolder).
+  The exact packaging is left to the builder.
 - **Home screen**: a title field and a big **Record** button, plus a list
-  of recent recordings (from `%LOCALAPPDATA%\sop-recorder\sessions`, newest
+  of recent recordings (from `%LOCALAPPDATA%\instruo\sessions`, newest
   first), each opening in the editor.
-- **Recording**: the app minimises itself, calls `sop_capture::record` on a
+- **Recording**: the app minimises itself, calls `instruo_capture::record` on a
   background thread, and shows a small always-on-top "Recording… N steps ·
   Stop (Ctrl+Shift+F9)" indicator. Clicks on the app's own windows are not
   recorded. On stop, the app restores itself and opens the editor on the
   new recording.
-- `sop record` (CLI) is unchanged. `sop edit <session>` opens the GUI on
-  a session (it launches `sop-recorder.exe` next to it).
+- `instruo record` (CLI) is unchanged. `instruo edit <session>` opens the GUI on
+  a session (it launches `instruo-app.exe` next to it).
 
 ### Editor screen
 
@@ -170,7 +174,7 @@ session opens and exports exactly as today.
 
 ### One pipeline for preview and export
 
-- `sop-core` gains `apply_edits(&Session, &Edits) -> Session` (portable,
+- `instruo-core` gains `apply_edits(&Session, &Edits) -> Session` (portable,
   unit-tested). Its output is an ordinary `Session`, with two additions to
   `Step`, both `#[serde(default)]` so old files still load:
   - `text: Option<String>`: overrides the generated sentence;
@@ -200,7 +204,7 @@ session opens and exports exactly as today.
   output keep bold labels.
 - The document fields move into `ExportOptions` (the CLI flags keep
   working and override the file).
-- `sop export` applies `edits.json` when present (`--ignore-edits` exports
+- `instruo export` applies `edits.json` when present (`--ignore-edits` exports
   the raw recording). So the CLI and the app always produce the same
   document.
 - **OCR**: the editor scans the screenshots in the background on open

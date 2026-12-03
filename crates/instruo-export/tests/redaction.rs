@@ -4,12 +4,12 @@
 use std::{fs, io::Read, path::PathBuf};
 
 use image::{Rgba, RgbaImage};
-use sop_core::{
+use instruo_core::{
     Action, ElementInfo, MouseButton, Point, Rect, Screenshot, Session, Step, Timestamp,
     WindowInfo,
     redact::{Exclusions, Redactor, redact},
 };
-use sop_export::{ExportOptions, RenderOptions, write_docx, write_markdown};
+use instruo_export::{ExportOptions, RenderOptions, write_docx, write_markdown};
 
 const SECRET: &str = "jane.doe@example.com";
 const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
@@ -21,7 +21,7 @@ const FIELD: Rect = Rect {
 };
 
 fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("sop-export-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("instruo-export-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(d.join("shots")).unwrap();
     d

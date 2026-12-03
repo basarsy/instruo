@@ -10,9 +10,9 @@ use std::{
 };
 
 pub use docx::write_docx;
+use instruo_core::Session;
 pub use markdown::write_markdown;
 pub use render::RenderOptions;
-use sop_core::Session;
 
 /// Screenshots referenced by `session` that are not on disk, each listed
 /// once. A recording that crashed can reference a screenshot that was still
@@ -36,7 +36,7 @@ pub fn missing_screenshots(session_dir: &Path, session: &Session) -> Vec<PathBuf
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sop_core::{Action, MouseButton, Point, Screenshot, Step, Timestamp, WindowInfo};
+    use instruo_core::{Action, MouseButton, Point, Screenshot, Step, Timestamp, WindowInfo};
 
     fn step(file: Option<&str>) -> Step {
         Step {
@@ -58,7 +58,8 @@ mod tests {
 
     #[test]
     fn missing_screenshots_are_listed_once() {
-        let dir = std::env::temp_dir().join(format!("sop-export-missing-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("instruo-export-missing-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("here.png"), b"").unwrap();
         let mut s = Session::new("t", Timestamp::UNIX_EPOCH);

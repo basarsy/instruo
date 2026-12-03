@@ -1,11 +1,13 @@
-# sop-recorder
+# Instruo
+
+Formerly `sop-recorder`.
 
 Do a task on your computer once and get a step-by-step work instruction
 (SOP) with annotated screenshots.
 
 ```
-sop record --title "Submit a change request"     # do the task, then Ctrl+Shift+F9
-sop export <session-dir> --doc-number WI-QA-0042 --revision A --author "J. Doe"
+instruo record --title "Submit a change request"     # do the task, then Ctrl+Shift+F9
+instruo export <session-dir> --doc-number WI-QA-0042 --revision A --author "J. Doe"
 ```
 
 ## What you get
@@ -37,9 +39,9 @@ screenshot (see [Redaction](#redaction)).
 
 ## Install
 
-Download `sop-<version>-windows-x64.zip` from
-[Releases](https://github.com/basarsy/sop-recorder/releases), unzip it and
-run `sop.exe` from a terminal. Windows 10 or 11, x64. Or build it from
+Download `instruo-<version>-windows-x64.zip` from
+[Releases](https://github.com/basarsy/instruo/releases), unzip it and
+run `instruo.exe` from a terminal. Windows 10 or 11, x64. Or build it from
 source (see [Building](#building)).
 
 ## Status
@@ -48,7 +50,7 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
 
 ## Principles
 
-- **Local only.** Sessions are written to `%LOCALAPPDATA%\sop-recorder\sessions\`.
+- **Local only.** Sessions are written to `%LOCALAPPDATA%\instruo\sessions\`.
   Nothing is uploaded. AI rewording, if it is ever added, will be optional
   and pluggable (a local model or an endpoint the user configures).
 - **No keyboard hook.** Only mouse clicks are hooked. Typed text is
@@ -67,9 +69,9 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
 
 | Command | What it does |
 |---|---|
-| `sop record [--title T] [--out DIR] [--duration SECS] [--max-clicks N]` | Record until Ctrl+Shift+F9, Ctrl+C, or a limit |
-| `sop export <session> [--docx FILE] [--md DIR] [--doc-number] [--revision] [--author] [--full-screen]` | Export (defaults to `<session>/procedure.docx`) |
-| `sop show <session>` | Print the recorded steps |
+| `instruo record [--title T] [--out DIR] [--duration SECS] [--max-clicks N]` | Record until Ctrl+Shift+F9, Ctrl+C, or a limit |
+| `instruo export <session> [--docx FILE] [--md DIR] [--doc-number] [--revision] [--author] [--full-screen]` | Export (defaults to `<session>/procedure.docx`) |
+| `instruo show <session>` | Print the recorded steps |
 
 ### Redaction
 
@@ -103,11 +105,11 @@ what the patterns describe (a customer name needs your own
 
 ```
 crates/
-  sop-core     session model (session.json), click normalization, step text templates   (platform-independent)
-  sop-capture  Windows recorder: WH_MOUSE_LL hook thread -> channel -> worker (UIA + GDI screenshot) + field sampler thread; on-device OCR for redaction
-  sop-export   cropping/highlighting, DOCX (docx-rs) and Markdown writers
+  instruo-core     session model (session.json), click normalization, step text templates   (platform-independent)
+  instruo-capture  Windows recorder: WH_MOUSE_LL hook thread -> channel -> worker (UIA + GDI screenshot) + field sampler thread; on-device OCR for redaction
+  instruo-export   cropping/highlighting, DOCX (docx-rs) and Markdown writers
 apps/
-  sop-cli      `sop` binary
+  instruo-cli      `instruo` binary
 ```
 
 Capture pipeline, per click:
@@ -133,7 +135,7 @@ Capture pipeline, per click:
    example, a "Send" button). If the starting value is read more than 150 ms
    after the click (for example, the first click into an app while UI
    Automation connects to it), the user may already have typed, so any
-   non-empty value is reported as typed text. Set `SOP_TRACE_TIMING=1` to
+   non-empty value is reported as typed text. Set `INSTRUO_TRACE_TIMING=1` to
    print how long each phase of each click took.
 4. A **writer thread** encodes and saves the PNGs, so encoding never delays
    the next click.
@@ -161,7 +163,7 @@ Every PR must pass the single required check **CI OK**, which depends on:
 | Format & unused deps | `cargo fmt --check`, `cargo machete` |
 | Clippy & docs (Windows) | clippy and rustdoc with warnings denied |
 | Tests (Windows) | `cargo test --workspace` |
-| Portable crates (Linux) | `sop-core`/`sop-export` stay platform-independent; whole workspace compiles |
+| Portable crates (Linux) | `instruo-core`/`instruo-export` stay platform-independent; whole workspace compiles |
 | End-to-end capture (Windows) | `scripts/e2e.ps1` records a scripted session on a real desktop and checks the steps, password redaction and exports |
 | Licenses, advisories & bans | `cargo deny check`: permissive licenses only, RustSec advisories, crates.io only, and **no HTTP/TLS client crates** (the recorder must not be able to send data anywhere) |
 | Commit authorship & attribution | `scripts/check-commits.sh`: commits authored and committed by the owner, no AI attribution or co-author trailers |
@@ -170,9 +172,9 @@ Also included:
 - The toolchain is pinned in `rust-toolchain.toml`.
 - Actions are pinned to commit SHAs and updated by Dependabot.
 - A daily workflow re-checks advisories.
-- Every push to `main` builds a release `sop.exe` artifact.
-- Pushing a `v*` tag that matches the `sop-cli` version publishes a GitHub
-  release with a zipped `sop.exe` and its SHA-256.
+- Every push to `main` builds a release `instruo.exe` artifact.
+- Pushing a `v*` tag that matches the `instruo-cli` version publishes a GitHub
+  release with a zipped `instruo.exe` and its SHA-256.
 
 Run the gates locally:
 
@@ -181,7 +183,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo deny check            # cargo install --locked cargo-deny
-powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.exe   # hands off the mouse
+powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/instruo.exe   # hands off the mouse
 ```
 
 `scripts/demo.ps1` records real apps (a web form in Edge, Calculator,
@@ -189,7 +191,7 @@ Notepad) and exports them; it is how the images above were made. It also
 takes over the mouse and keyboard:
 
 ```
-powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\release\sop.exe -Scenario web,calculator"
+powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\release\instruo.exe -Scenario web,calculator"
 ```
 
 ## Known limitations (M1)

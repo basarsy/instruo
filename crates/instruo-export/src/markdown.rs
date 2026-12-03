@@ -3,7 +3,7 @@
 use std::{fmt::Write as _, fs, path::Path};
 
 use anyhow::{Context, Result};
-use sop_core::{
+use instruo_core::{
     redact::Redacted,
     text::{self, escape_md},
 };

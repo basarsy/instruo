@@ -15,7 +15,7 @@ yanked = "deny"
 ignore = [
     # zip 8.x, pulled in by docx-rs 0.4.22 (latest; pins zip ^8.6). All of
     # these are in zip's READ/EXTRACT paths (extract, symlinks, AES, legacy
-    # decompressors). sop-recorder only WRITES .docx archives and never opens
+    # decompressors). Instruo only WRITES .docx archives and never opens
     # untrusted zips, so none are reachable. Remove when docx-rs moves to a
     # patched zip.
     { id = "RUSTSEC-2026-0367", reason = "zip extract only; we only write archives" },

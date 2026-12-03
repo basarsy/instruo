@@ -9,7 +9,7 @@ use imageproc::{
     drawing::{draw_filled_rect_mut, draw_hollow_rect_mut},
     rect::Rect as IpRect,
 };
-use sop_core::{Point, Rect, Step, redact::StepMask};
+use instruo_core::{Point, Rect, Step, redact::StepMask};
 
 const HIGHLIGHT: Rgba<u8> = Rgba([230, 30, 40, 255]);
 const REDACTION: Rgba<u8> = Rgba([0, 0, 0, 255]);

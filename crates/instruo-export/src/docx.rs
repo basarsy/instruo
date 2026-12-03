@@ -6,7 +6,7 @@ use std::{fs::File, path::Path};
 
 use anyhow::{Context, Result};
 use docx_rs::{Docx, Paragraph, Pic, Run, Style, StyleType, Table, TableCell, TableRow};
-use sop_core::{Session, redact::Redacted, text};
+use instruo_core::{Session, redact::Redacted, text};
 
 use crate::{
     ExportOptions,
@@ -199,7 +199,7 @@ fn revision_table(session: &Session, meta: &ExportOptions) -> Table {
         TableRow::new(vec![
             cell(rev, false),
             cell(&date, false),
-            cell("Initial version (recorded with sop-recorder)", false),
+            cell("Initial version (recorded with Instruo)", false),
             cell(
                 if meta.author.is_empty() {
                     PLACEHOLDER

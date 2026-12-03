@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use image::{RgbaImage, imageops};
-use sop_core::{Rect, redact::OcrWord};
+use instruo_core::{Rect, redact::OcrWord};
 use windows::{
     Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap},
     Media::Ocr::OcrEngine,

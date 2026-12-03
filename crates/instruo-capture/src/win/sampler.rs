@@ -86,7 +86,7 @@ impl FieldSampler {
         let handle = {
             let (state, stop) = (state.clone(), stop.clone());
             thread::Builder::new()
-                .name("sop-field-sampler".into())
+                .name("instruo-field-sampler".into())
                 .spawn(move || {
                     let _com = match ComGuard::init() {
                         Ok(c) => c,
