@@ -66,6 +66,10 @@ pub fn export_edited(
         &DocOverrides::default(),
         RenderOptions::default(),
     )?;
+    // The CLI stops here too ("session has no steps").
+    if prepared.redacted.session().steps.is_empty() {
+        anyhow::bail!("There are no steps to export.");
+    }
     if !prepared.unscanned.is_empty() && !allow_unscanned {
         return Err(Unscanned(prepared.unscanned).into());
     }
@@ -232,6 +236,23 @@ mod tests {
         let written = export_edited(&dir, &doc, &ocr, ExportFormat::Word, &out, true).unwrap();
         assert_eq!(written, out);
         assert!(fs::metadata(&out).unwrap().len() > 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn export_refuses_when_every_step_is_deleted() {
+        let dir = setup("nosteps");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.delete(0) && doc.delete(1));
+        let ocr = OcrCache::default();
+        let docx = dir.join("out.docx");
+        let err = export_edited(&dir, &doc, &ocr, ExportFormat::Word, &docx, true).unwrap_err();
+        assert_eq!(err.to_string(), "There are no steps to export.");
+        assert!(!docx.exists());
+        let md = dir.join("out-md");
+        let err = export_edited(&dir, &doc, &ocr, ExportFormat::Markdown, &md, true).unwrap_err();
+        assert_eq!(err.to_string(), "There are no steps to export.");
+        assert!(!md.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

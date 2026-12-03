@@ -86,10 +86,11 @@ it, or drag on its screenshot to black out an area.
   Purpose, Scope and Prerequisites, plus **Always black out**: words or
   numbers to hide everywhere, such as a customer name.
 - **Export** writes a Word document (`procedure.docx` by default) or a
-  Markdown folder, exactly as `instruo export` would. The screenshots are
-  checked for sensitive text in the background when the recording opens;
-  if that is not finished or not possible, you can still export after
-  ticking "I have checked them myself".
+  Markdown folder, through the same pipeline and redaction as
+  `instruo export`. The screenshots are checked for sensitive text in the
+  background when the recording opens. Screenshots that have not been
+  checked are only written if you tick "Export without scanning
+  screenshots (I have checked them myself)".
 
 ## Commands
 
