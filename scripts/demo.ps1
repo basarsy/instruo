@@ -2,18 +2,22 @@
 # window and for regenerating the README images:
 #   web         a supplier form (scripts/demo/supplier-form.html) in an Edge app window
 #   calculator  Windows Calculator
-#   notepad     Windows Notepad, editing a scratch file
+#   notepad     Windows Notepad, editing a scratch file (only when asked for)
 # Each scenario records its own session under -Out and exports it (DOCX + Markdown).
 #
-# Usage: powershell -ExecutionPolicy Bypass -File scripts/demo.ps1 -Exe target/release/sop.exe [-Out <dir>] [-Scenario web,calculator,notepad]
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/demo.ps1 -Exe target/release/sop.exe [-Out <dir>] [-Scenario web,calculator[,notepad]]
 # Takes over the mouse and keyboard: do not touch them while it runs.
 # Keystrokes are only sent after checking that the target window is in front.
 param(
     [Parameter(Mandatory)] [string]$Exe,
     [string]$Out = (Join-Path $env:TEMP 'sop-demo'),
-    [string[]]$Scenario = @('web', 'calculator', 'notepad')
+    # notepad is opt-in: Notepad restores the tabs of whoever runs it, and
+    # those end up in the screenshots.
+    [string[]]$Scenario = @('web', 'calculator')
 )
 $ErrorActionPreference = 'Stop'
+# With -File, "-Scenario web,notepad" arrives as one string.
+$Scenario = @($Scenario | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $Exe = (Resolve-Path $Exe).Path
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
