@@ -71,7 +71,7 @@ $form = ([Uri](Join-Path $PSScriptRoot 'e2e-edge/form.html')).AbsoluteUri
 # field centre it reports.
 function Open-Form([string]$label, [string]$query) {
     $profileDir = Join-Path $Out "edge-$label"
-    Start-Process $edge -ArgumentList @("--app=$form?label=$label$query", "--user-data-dir=`"$profileDir`"", '--no-first-run',
+    Start-Process $edge -ArgumentList @("--app=$($form)?label=$label$query", "--user-data-dir=`"$profileDir`"", '--no-first-run',
         '--no-default-browser-check', '--disable-features=msEdgeFirstRunExperience', '--window-position=80,60', '--window-size=760,520')
     $title = $null; $h = [IntPtr]::Zero
     $until = (Get-Date).AddSeconds(30)
