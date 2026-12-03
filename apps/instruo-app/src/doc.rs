@@ -119,6 +119,35 @@ pub fn find_entry(edits: &Edits, key: &EntryKey) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Every box drawn on the screenshot `file`, as `(entry, index, rect)`:
+/// the boxes of all entries showing that file, deleted ones included,
+/// since the export blacks them out on every step showing it. Automatic
+/// masks are not drawn boxes and are never listed.
+pub fn drawn_boxes_for_file(edits: &Edits, raw: &Session, file: &str) -> Vec<(usize, usize, Rect)> {
+    let shows_file = |e: &StepEntry| {
+        let source = match e.source {
+            StepSource::Recorded(i) => Some(i),
+            StepSource::Added { screenshot_from } => screenshot_from,
+        };
+        source
+            .and_then(|i| raw.steps.get(i))
+            .and_then(|s| s.screenshot.as_ref())
+            .is_some_and(|s| s.file == file)
+    };
+    edits
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| shows_file(e))
+        .flat_map(|(entry, e)| {
+            e.redact_boxes
+                .iter()
+                .enumerate()
+                .map(move |(index, rect)| (entry, index, *rect))
+        })
+        .collect()
+}
+
 /// Size and modification time of a file, to notice changes made elsewhere.
 type FileStamp = (u64, Option<SystemTime>);
 
@@ -1210,6 +1239,53 @@ mod tests {
         // Undoing the second note leaves only the first.
         assert!(doc.undo());
         assert_eq!(find_entry(&doc.edits, &second), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drawn_boxes_for_shared_file() {
+        let dir = temp_session("shared-boxes");
+        let mut s = Session::load(&dir).unwrap();
+        let shot = |file: &str| instruo_core::Screenshot {
+            file: file.into(),
+            origin: Point { x: 0, y: 0 },
+            width: 4,
+            height: 4,
+        };
+        s.steps[1].screenshot = Some(shot("shots/0002.png"));
+        s.steps[2].screenshot = Some(shot("shots/0003.png"));
+        s.save(&dir).unwrap();
+        let mut doc = Doc::open(&dir).unwrap();
+        let r = |n: i32| Rect {
+            left: n,
+            top: n,
+            right: n + 1,
+            bottom: n + 1,
+        };
+        // Entries: 0 rec, 1 rec (0002), 2 note from 1 (0002), 3 note from 1
+        // (0002, deleted), 4 rec (0003).
+        assert_eq!(doc.add_after(1, "Note".into(), Some(1)), Some(2));
+        assert_eq!(doc.add_after(2, "Gone".into(), Some(1)), Some(3));
+        assert!(doc.add_box(2, r(10)));
+        assert!(doc.add_box(3, r(20)));
+        assert!(doc.add_box(3, r(30)));
+        assert!(doc.delete(3));
+        assert!(doc.add_box(4, r(40)));
+        assert_eq!(
+            drawn_boxes_for_file(&doc.edits, &doc.raw, "shots/0002.png"),
+            vec![(2, 0, r(10)), (3, 0, r(20)), (3, 1, r(30))]
+        );
+        assert_eq!(
+            drawn_boxes_for_file(&doc.edits, &doc.raw, "shots/0003.png"),
+            vec![(4, 0, r(40))]
+        );
+        assert!(drawn_boxes_for_file(&doc.edits, &doc.raw, "shots/0009.png").is_empty());
+        // Removing goes to the owner, deleted or not.
+        assert!(doc.remove_box(3, 0));
+        assert_eq!(
+            drawn_boxes_for_file(&doc.edits, &doc.raw, "shots/0002.png"),
+            vec![(2, 0, r(10)), (3, 0, r(30))]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -8,7 +8,8 @@ use std::{
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
 use instruo_app::doc::{
-    CHANGED_ELSEWHERE, Doc, EntryKey, Row, edited_index, entry_key, find_entry, redacted_sentences,
+    CHANGED_ELSEWHERE, Doc, EntryKey, Row, drawn_boxes_for_file, edited_index, entry_key,
+    find_entry, redacted_sentences,
 };
 
 use super::{
@@ -439,11 +440,20 @@ impl Editor {
             return;
         };
         let source = step.source.clone();
-        if self.doc.screenshot_source(entry).is_none()
-            || edited_index(&self.doc.edits, entry).is_none()
-        {
+        let Some(file) = self
+            .doc
+            .screenshot_source(entry)
+            .and_then(|i| self.doc.raw.steps[i].screenshot.as_ref())
+            .map(|s| s.file.clone())
+        else {
+            return;
+        };
+        if edited_index(&self.doc.edits, entry).is_none() {
             return;
         }
+        // Every box drawn on this screenshot, also from other steps showing
+        // it (deleted ones included): the export blacks them all out here.
+        let drawn = drawn_boxes_for_file(&self.doc.edits, &self.doc.raw, &file);
         let want = preview::Key {
             version: self.doc.version(),
             ocr_generation: self.ocr.generation,
@@ -466,10 +476,10 @@ impl Editor {
                 Outcome::Image {
                     rendered, texture, ..
                 } => {
-                    let boxes = &self.doc.edits.steps[entry].redact_boxes;
+                    let rects: Vec<_> = drawn.iter().map(|&(_, _, r)| r).collect();
                     action = self
                         .canvas
-                        .show(ui, rendered, texture, boxes, editable, !current);
+                        .show(ui, rendered, texture, &rects, editable, !current);
                     if stopped && !current {
                         ui.colored_label(ui.visuals().error_fg_color, preview::STOPPED);
                     }
@@ -494,7 +504,9 @@ impl Editor {
                 self.doc.add_box(entry, rect);
             }
             Some(Action::Remove(i)) => {
-                self.doc.remove_box(entry, i);
+                if let Some(&(owner, index, _)) = drawn.get(i) {
+                    self.doc.remove_box(owner, index);
+                }
             }
             None => {}
         }
