@@ -2,11 +2,11 @@
 //! (`session.json` and screenshots) is never modified; edits are applied on
 //! top of it when the steps are shown or exported.
 
-use std::{fs, io, path::Path};
+use std::{collections::HashSet, fmt, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Rect, Session};
+use crate::{Action, Rect, Session, Step};
 
 /// File name of the edits file inside a session directory.
 pub const EDITS_FILE: &str = "edits.json";
@@ -118,6 +118,108 @@ impl Edits {
         fs::write(&tmp, json)?;
         fs::rename(tmp, session_dir.join(EDITS_FILE))
     }
+}
+
+/// Why an `edits.json` cannot be applied to its recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditsError {
+    /// A step index that the recording does not have.
+    IndexOutOfRange { index: usize, steps: usize },
+    /// The same recorded step listed twice.
+    DuplicateIndex(usize),
+}
+
+impl fmt::Display for EditsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EditsError::IndexOutOfRange { index, steps } => write!(
+                f,
+                "edits.json refers to step {index}, but the recording has {steps} steps"
+            ),
+            EditsError::DuplicateIndex(index) => {
+                write!(f, "edits.json lists step {index} more than once")
+            }
+        }
+    }
+}
+
+impl std::error::Error for EditsError {}
+
+impl Edits {
+    /// Checks that every step index points into `session` and that no
+    /// recorded step is listed twice.
+    pub fn validate(&self, session: &Session) -> Result<(), EditsError> {
+        let steps = session.steps.len();
+        let check = |index: usize| {
+            if index < steps {
+                Ok(())
+            } else {
+                Err(EditsError::IndexOutOfRange { index, steps })
+            }
+        };
+        let mut seen = HashSet::new();
+        for entry in &self.steps {
+            match entry.source {
+                StepSource::Recorded(i) => {
+                    check(i)?;
+                    if !seen.insert(i) {
+                        return Err(EditsError::DuplicateIndex(i));
+                    }
+                }
+                StepSource::Added {
+                    screenshot_from: Some(i),
+                } => check(i)?,
+                StepSource::Added {
+                    screenshot_from: None,
+                } => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The recording with `edits` applied: deleted steps dropped, texts and
+/// redaction boxes set, added steps inserted as notes.
+pub fn apply_edits(session: &Session, edits: &Edits) -> Result<Session, EditsError> {
+    edits.validate(session)?;
+    let mut out = session.clone();
+    out.steps = Vec::with_capacity(edits.steps.len());
+    for entry in edits.steps.iter().filter(|e| !e.deleted) {
+        let text = entry.text.clone().filter(|t| !t.trim().is_empty());
+        let step = match entry.source {
+            StepSource::Recorded(i) => Step {
+                text,
+                manual_redactions: entry.redact_boxes.clone(),
+                ..session.steps[i].clone()
+            },
+            StepSource::Added { screenshot_from } => {
+                let source = screenshot_from.map(|i| &session.steps[i]);
+                Step {
+                    at_ms: source.map_or(0, |s| s.at_ms),
+                    action: Action::Note,
+                    point: None,
+                    element: None,
+                    window: source
+                        .map(|s| s.window.clone())
+                        .or_else(|| out.steps.last().map(|s| s.window.clone()))
+                        .unwrap_or_default(),
+                    screenshot: source.and_then(|s| s.screenshot.clone()),
+                    text,
+                    manual_redactions: entry.redact_boxes.clone(),
+                }
+            }
+        };
+        out.steps.push(step);
+    }
+    if let Some(title) = edits
+        .document
+        .title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+    {
+        out.title = title.to_string();
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -243,5 +345,126 @@ mod tests {
         fs::write(dir.join(EDITS_FILE), "{").unwrap();
         assert!(Edits::load(&dir, &session3()).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn session5() -> Session {
+        let mut s = Session::new("t", Timestamp::UNIX_EPOCH);
+        for (i, name) in ["A", "B", "C", "D", "E"].into_iter().enumerate() {
+            s.steps.push(crate::Step {
+                at_ms: i as u64 * 100,
+                action: Action::Click {
+                    button: MouseButton::Left,
+                },
+                point: Some(Point { x: 1, y: 1 }),
+                element: None,
+                window: WindowInfo {
+                    title: name.into(),
+                    ..WindowInfo::default()
+                },
+                screenshot: Some(crate::Screenshot {
+                    file: format!("shots/{i}.png"),
+                    origin: Point { x: 0, y: 0 },
+                    width: 10,
+                    height: 10,
+                }),
+                text: None,
+                manual_redactions: Vec::new(),
+            });
+        }
+        s
+    }
+
+    fn names(s: &Session) -> Vec<&str> {
+        s.steps.iter().map(|s| s.window.title.as_str()).collect()
+    }
+
+    #[test]
+    fn unchanged_edits_give_the_same_session() {
+        let s = session5();
+        assert_eq!(apply_edits(&s, &Edits::for_session(&s)), Ok(s.clone()));
+    }
+
+    #[test]
+    fn deleted_steps_are_left_out() {
+        let s = session5();
+        let mut e = Edits::for_session(&s);
+        e.steps[1].deleted = true;
+        e.steps[3].deleted = true;
+        assert_eq!(names(&apply_edits(&s, &e).unwrap()), ["A", "C", "E"]);
+    }
+
+    #[test]
+    fn added_step_borrows_screenshot_and_window() {
+        let s = session5();
+        let mut e = Edits::for_session(&s);
+        e.steps.insert(
+            2,
+            StepEntry {
+                text: Some("Press **Tab**.".into()),
+                ..entry(StepSource::Added {
+                    screenshot_from: Some(1),
+                })
+            },
+        );
+        let out = apply_edits(&s, &e).unwrap();
+        let step = &out.steps[2];
+        assert_eq!(step.action, Action::Note);
+        assert_eq!(step.screenshot.as_ref().unwrap().file, "shots/1.png");
+        assert_eq!(step.window.title, "B");
+        assert_eq!(step.text.as_deref(), Some("Press **Tab**."));
+        assert_eq!(out.steps.len(), 6);
+    }
+
+    #[test]
+    fn added_step_without_screenshot_takes_previous_window() {
+        let s = session5();
+        let mut e = Edits::for_session(&s);
+        e.steps.insert(
+            2,
+            entry(StepSource::Added {
+                screenshot_from: None,
+            }),
+        );
+        let out = apply_edits(&s, &e).unwrap();
+        assert_eq!(out.steps[2].screenshot, None);
+        assert_eq!(out.steps[2].window, out.steps[1].window);
+    }
+
+    #[test]
+    fn title_override_applies() {
+        let s = session5();
+        let mut e = Edits::for_session(&s);
+        e.document.title = Some("Onboard a supplier".into());
+        assert_eq!(apply_edits(&s, &e).unwrap().title, "Onboard a supplier");
+        e.document.title = Some("  ".into());
+        assert_eq!(apply_edits(&s, &e).unwrap().title, s.title);
+    }
+
+    #[test]
+    fn out_of_range_index_is_an_error() {
+        let s = session5();
+        let mut e = Edits::for_session(&s);
+        e.steps.push(entry(StepSource::Recorded(7)));
+        let err = apply_edits(&s, &e).unwrap_err();
+        assert_eq!(err, EditsError::IndexOutOfRange { index: 7, steps: 5 });
+        assert!(err.to_string().contains("step 7"), "{err}");
+        e.steps.pop();
+        e.steps.push(entry(StepSource::Added {
+            screenshot_from: Some(9),
+        }));
+        assert_eq!(
+            e.validate(&s),
+            Err(EditsError::IndexOutOfRange { index: 9, steps: 5 })
+        );
+    }
+
+    #[test]
+    fn duplicate_index_is_an_error() {
+        let s = session5();
+        let mut e = Edits::for_session(&s);
+        e.steps.push(entry(StepSource::Recorded(2)));
+        let err = apply_edits(&s, &e).unwrap_err();
+        assert_eq!(err, EditsError::DuplicateIndex(2));
+        assert!(err.to_string().contains("step 2"), "{err}");
     }
 }
