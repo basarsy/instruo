@@ -42,6 +42,21 @@ pub struct StepEntry {
     pub redact_boxes: Vec<Rect>,
 }
 
+impl StepEntry {
+    /// Whether this entry becomes a step of the edited recording: it is not
+    /// deleted, and an added step has text (a note without text would be an
+    /// empty step).
+    pub fn is_shown(&self) -> bool {
+        !self.deleted
+            && match self.source {
+                StepSource::Recorded(_) => true,
+                StepSource::Added { .. } => {
+                    self.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                }
+            }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepSource {
@@ -188,12 +203,14 @@ impl Edits {
 }
 
 /// The recording with `edits` applied: deleted steps dropped, texts and
-/// redaction boxes set, added steps inserted as notes.
+/// redaction boxes set, added steps inserted as notes (added steps without
+/// text are left out). Output steps are the entries that
+/// [`StepEntry::is_shown`], in order.
 pub fn apply_edits(session: &Session, edits: &Edits) -> Result<Session, EditsError> {
     edits.validate(session)?;
     let mut out = session.clone();
     out.steps = Vec::with_capacity(edits.steps.len());
-    for entry in edits.steps.iter().filter(|e| !e.deleted) {
+    for entry in edits.steps.iter().filter(|e| e.is_shown()) {
         let text = entry.text.clone().filter(|t| !t.trim().is_empty());
         let step = match entry.source {
             StepSource::Recorded(i) => Step {
@@ -430,9 +447,12 @@ mod tests {
         let mut e = Edits::for_session(&s);
         e.steps.insert(
             2,
-            entry(StepSource::Added {
-                screenshot_from: None,
-            }),
+            StepEntry {
+                text: Some("Wait for the page to load.".into()),
+                ..entry(StepSource::Added {
+                    screenshot_from: None,
+                })
+            },
         );
         let out = apply_edits(&s, &e).unwrap();
         assert_eq!(out.steps[2].screenshot, None);
@@ -475,6 +495,24 @@ mod tests {
         let err = apply_edits(&s, &e).unwrap_err();
         assert_eq!(err, EditsError::DuplicateIndex(2));
         assert!(err.to_string().contains("step 2"), "{err}");
+    }
+
+    #[test]
+    fn added_step_without_text_is_left_out() {
+        let s = session5();
+        let mut e = Edits::for_session(&s);
+        for (at, text) in [(1, None), (3, Some("  \n"))] {
+            e.steps.insert(
+                at,
+                StepEntry {
+                    text: text.map(String::from),
+                    ..entry(StepSource::Added {
+                        screenshot_from: Some(0),
+                    })
+                },
+            );
+        }
+        assert_eq!(apply_edits(&s, &e).unwrap(), s);
     }
 
     #[test]

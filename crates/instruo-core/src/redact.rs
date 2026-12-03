@@ -423,8 +423,8 @@ pub fn redact_edited(
 
     let raw_masks = step_masks(raw, redactor, exclusions);
     let mut by_file = masks_by_file(raw, &raw_masks);
-    // Output steps are the non-deleted entries, in order.
-    let mut kept = edits.steps.iter().filter(|e| !e.deleted);
+    // Output steps are the shown entries, in order (as in `apply_edits`).
+    let mut kept = edits.steps.iter().filter(|e| e.is_shown());
     // A box drawn on an image applies to every step showing that file, even
     // when the step it was drawn on is deleted.
     for entry in &edits.steps {
@@ -1126,6 +1126,27 @@ mod tests {
     }
 
     #[test]
+    fn skipped_blank_note_does_not_shift_masks() {
+        // No screenshots: each recorded step falls back to its own mask, so
+        // the entry behind each output step must be the right one.
+        let s = session();
+        let mut edits = Edits::for_session(&s);
+        edits.steps.insert(
+            0,
+            entry(StepSource::Added {
+                screenshot_from: None,
+            }),
+        );
+        let out = redact_edited(&s, &edits, &r(), &Exclusions::default()).unwrap();
+        let field = s.steps[0].element.as_ref().unwrap().bounds.unwrap();
+        assert_eq!(out.session.steps.len(), 3);
+        assert_eq!(out.masks.len(), 3);
+        assert_eq!(out.masks[0].rects, vec![field]);
+        assert_eq!(out.masks[1].rects, vec![field]);
+        assert!(out.masks[2].rects.is_empty());
+    }
+
+    #[test]
     fn redact_keeps_boxes_already_on_the_steps() {
         let mut s = session();
         s.steps[0].screenshot = shot("a.png");
@@ -1159,9 +1180,12 @@ mod tests {
         s.steps[2].window.title = "KeePass".into();
         s.steps[2].screenshot = shot("shots/0003.png");
         let mut edits = Edits::for_session(&s);
-        edits.steps.push(entry(StepSource::Added {
-            screenshot_from: Some(2),
-        }));
+        edits.steps.push(StepEntry {
+            text: Some("Copy the password.".into()),
+            ..entry(StepSource::Added {
+                screenshot_from: Some(2),
+            })
+        });
         let ex = Exclusions {
             titles: vec!["KeePass".into()],
             ..Default::default()
