@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::Context;
@@ -115,6 +115,8 @@ pub struct Doc {
     undo: VecDeque<Edits>,
     redo: Vec<Edits>,
     pending: Option<(usize, String)>,
+    /// When the pending text was last changed.
+    last_typed: Option<Instant>,
     version: u64,
     /// `edits.json` as this Doc last read or wrote it.
     on_disk: Option<FileStamp>,
@@ -143,6 +145,7 @@ impl Doc {
             undo: VecDeque::new(),
             redo: Vec::new(),
             pending: None,
+            last_typed: None,
             version: 0,
             on_disk,
         })
@@ -209,6 +212,18 @@ impl Doc {
             .steps
             .get(entry)
             .is_some_and(|e| matches!(e.source, StepSource::Recorded(_)) && e.text.is_some())
+    }
+
+    /// Whether "Reset text" applies to `entry`: a recorded step whose
+    /// sentence was replaced, or is being typed over right now.
+    pub fn can_reset_text(&self, entry: usize) -> bool {
+        let typing = self.pending.as_ref().is_some_and(|(p, _)| *p == entry)
+            && self
+                .edits
+                .steps
+                .get(entry)
+                .is_some_and(|e| matches!(e.source, StepSource::Recorded(_)));
+        self.read_only.is_none() && (typing || self.has_text_override(entry))
     }
 
     /// The recorded step whose screenshot `entry` shows, if any.
@@ -395,6 +410,7 @@ impl Doc {
             undo: VecDeque::new(),
             redo: Vec::new(),
             pending: None,
+            last_typed: None,
             version: self.version,
             on_disk: self.on_disk,
         }
@@ -421,18 +437,43 @@ impl Doc {
             self.commit_pending();
         }
         self.pending = Some((entry, text));
+        self.last_typed = Some(Instant::now());
     }
 
-    /// Turns pending text into one `set_text`.
+    /// Turns pending text into one `set_text`. Text equal to what the entry
+    /// already has changes nothing (false, no undo step).
     pub fn commit_pending(&mut self) -> bool {
+        self.last_typed = None;
         let Some((entry, text)) = self.pending.take() else {
             return false;
         };
-        self.change_now(|e| {
-            Self::entry_mut(e, entry)
-                .map(|s| s.text = Some(text))
-                .is_some()
+        self.change_now(|e| match Self::entry_mut(e, entry) {
+            Some(s) if s.text.as_deref() != Some(text.as_str()) => {
+                s.text = Some(text);
+                true
+            }
+            _ => false,
         })
+    }
+
+    /// How long until pending text has been left alone for `idle`; `None`
+    /// when no text is pending.
+    pub fn pending_idle_remaining(&self, now: Instant, idle: Duration) -> Option<Duration> {
+        self.pending.as_ref()?;
+        let since = self
+            .last_typed
+            .map_or(idle, |t| now.saturating_duration_since(t));
+        Some(idle.saturating_sub(since))
+    }
+
+    /// Commits pending text once nothing was typed for `idle`, so a typing
+    /// burst becomes one undo step and is saved even if the app then
+    /// crashes. True when text was committed.
+    pub fn commit_pending_if_idle(&mut self, now: Instant, idle: Duration) -> bool {
+        match self.pending_idle_remaining(now, idle) {
+            Some(left) if left.is_zero() => self.commit_pending(),
+            _ => false,
+        }
     }
 
     /// Called on close.
@@ -484,7 +525,11 @@ mod tests {
         Action, MouseButton, Point, Session, Step, Timestamp, WindowInfo,
         edits::{EDITS_FILE, Edits, StepSource},
     };
-    use std::{fs, path::PathBuf};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{Duration, Instant},
+    };
 
     fn temp_session(name: &str) -> PathBuf {
         let dir =
@@ -1014,6 +1059,89 @@ mod tests {
         assert_eq!(doc.version(), version);
         assert!(doc.undo());
         assert!(!doc.can_undo(), "the repeated set_text pushed an undo step");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pending_text_commits_after_idle() {
+        let dir = temp_session("idle");
+        let mut doc = Doc::open(&dir).unwrap();
+        let idle = Duration::from_secs(1);
+        let t0 = Instant::now();
+        assert!(!doc.commit_pending_if_idle(t0, idle), "nothing pending");
+        doc.set_pending_text(0, "Open **Suppliers**".into());
+        assert!(!doc.commit_pending_if_idle(t0 + Duration::from_millis(500), idle));
+        assert!(doc.edits.steps[0].text.is_none());
+        assert!(!dir.join(EDITS_FILE).exists());
+        let left = doc
+            .pending_idle_remaining(t0 + Duration::from_millis(500), idle)
+            .unwrap();
+        assert!(
+            left >= Duration::from_millis(500) && left < Duration::from_millis(600),
+            "{left:?}"
+        );
+        assert!(doc.commit_pending_if_idle(t0 + Duration::from_millis(1100), idle));
+        assert_eq!(
+            doc.edits.steps[0].text.as_deref(),
+            Some("Open **Suppliers**")
+        );
+        let loaded = Edits::load(&dir, &doc.raw).unwrap();
+        assert_eq!(loaded.steps[0].text.as_deref(), Some("Open **Suppliers**"));
+        assert_eq!(doc.pending_idle_remaining(t0, idle), None);
+        assert!(!doc.commit_pending_if_idle(t0 + Duration::from_secs(5), idle));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn typing_burst_is_one_undo_step() {
+        let dir = temp_session("burst");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.set_text(0, Some("Before".into())));
+        let idle = Duration::from_secs(1);
+        let t0 = Instant::now();
+        doc.set_pending_text(0, "B".into());
+        doc.set_pending_text(0, "Be".into());
+        doc.set_pending_text(0, "Bef".into());
+        assert!(doc.commit_pending_if_idle(Instant::now() + Duration::from_millis(1100), idle));
+        assert!(t0.elapsed() < idle, "the burst took over a second");
+        assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Bef"));
+        assert!(doc.undo());
+        assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Before"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn committing_unchanged_text_adds_no_undo_step() {
+        let dir = temp_session("same-text");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.set_text(0, Some("Same".into())));
+        let version = doc.version();
+        doc.set_pending_text(0, "Same".into());
+        assert!(!doc.commit_pending());
+        assert_eq!(doc.version(), version);
+        assert!(doc.undo());
+        assert!(!doc.can_undo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reset_text_is_possible_while_typing() {
+        let dir = temp_session("reset-typing");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(!doc.can_reset_text(0));
+        doc.set_pending_text(0, "Typed".into());
+        assert!(doc.can_reset_text(0));
+        assert!(!doc.can_reset_text(1));
+        // One click: the typing is committed, then the text is reset.
+        assert!(doc.set_text(0, None));
+        assert_eq!(doc.edits.steps[0].text, None);
+        assert!(!doc.can_reset_text(0));
+        assert!(doc.undo());
+        assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Typed"));
+        // An added step's text is not an override.
+        assert_eq!(doc.add_after(0, String::new(), None), Some(1));
+        doc.set_pending_text(1, "Note".into());
+        assert!(!doc.can_reset_text(1));
         fs::remove_dir_all(&dir).unwrap();
     }
 

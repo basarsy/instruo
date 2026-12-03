@@ -1,7 +1,10 @@
 //! The editor screen: toolbar and banners, the step list on the left and the
 //! selected step on the right. Every change goes through [`Doc`].
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
 use instruo_app::doc::{CHANGED_ELSEWHERE, Doc, Row, edited_index, redacted_sentences};
@@ -19,6 +22,8 @@ const CAPTION: &str = "Drag to black out an area. Click a box you drew to remove
 
 const ROW_HEIGHT: f32 = 28.0;
 const ADD_WIDTH: f32 = 120.0;
+/// Typed text is saved (as one undo step) once no key was typed for this long.
+const TYPING_IDLE: Duration = Duration::from_secs(1);
 
 pub struct Editor {
     pub doc: Doc,
@@ -71,6 +76,10 @@ impl Editor {
     pub fn ui(&mut self, ui: &mut Ui) -> bool {
         self.ocr.poll();
         self.shortcuts(ui.ctx());
+        // Saves what was typed once typing pauses, so a crash loses at most
+        // the last second. The text box keeps its contents and cursor: the
+        // committed text equals what it holds (see `sync_text`).
+        self.doc.commit_pending_if_idle(Instant::now(), TYPING_IDLE);
         let rows = self.doc.rows();
         self.keep_selection_valid(&rows);
         self.sync_text();
@@ -95,6 +104,10 @@ impl Editor {
         // change made later in it (e.g. a term saved in Details): draw again.
         if self.doc.version() != version_at_start {
             ui.ctx().request_repaint();
+        }
+        // Come back when typing has paused long enough, even without input.
+        if let Some(left) = self.doc.pending_idle_remaining(Instant::now(), TYPING_IDLE) {
+            ui.ctx().request_repaint_after(left);
         }
         if back {
             self.doc.commit_pending();
@@ -147,6 +160,8 @@ impl Editor {
     }
 
     /// Reloads the text box when the selection or the document changed.
+    /// Text equal to what the box holds is not put back, so committing what
+    /// is being typed never disturbs the box.
     fn sync_text(&mut self) {
         let Some(entry) = self.selected else {
             self.text_from = None;
@@ -154,7 +169,10 @@ impl Editor {
         };
         let from = (entry, self.doc.version());
         if self.text_from != Some(from) {
-            self.text = self.doc.sentence(entry).unwrap_or_default();
+            let text = self.doc.sentence(entry).unwrap_or_default();
+            if text != self.text {
+                self.text = text;
+            }
             self.text_from = Some(from);
         }
     }
@@ -356,9 +374,12 @@ impl Editor {
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let can_reset = self.editable() && self.doc.has_text_override(entry);
+            // Also while typing: `set_text` commits the typing first.
             if ui
-                .add_enabled(can_reset, egui::Button::new("Reset text"))
+                .add_enabled(
+                    self.doc.can_reset_text(entry),
+                    egui::Button::new("Reset text"),
+                )
                 .clicked()
             {
                 self.doc.set_text(entry, None);
