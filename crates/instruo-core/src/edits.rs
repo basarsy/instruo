@@ -127,6 +127,9 @@ pub enum EditsError {
     IndexOutOfRange { index: usize, steps: usize },
     /// The same recorded step listed twice.
     DuplicateIndex(usize),
+    /// A recorded step that no entry lists (deleted entries still list
+    /// theirs, so they keep their place and can be restored).
+    MissingStep(usize),
 }
 
 impl fmt::Display for EditsError {
@@ -139,6 +142,9 @@ impl fmt::Display for EditsError {
             EditsError::DuplicateIndex(index) => {
                 write!(f, "edits.json lists step {index} more than once")
             }
+            EditsError::MissingStep(index) => {
+                write!(f, "edits.json does not list step {index} of the recording")
+            }
         }
     }
 }
@@ -146,8 +152,8 @@ impl fmt::Display for EditsError {
 impl std::error::Error for EditsError {}
 
 impl Edits {
-    /// Checks that every step index points into `session` and that no
-    /// recorded step is listed twice.
+    /// Checks that every step index points into `session` and that every
+    /// recorded step is listed exactly once (deleted or not).
     pub fn validate(&self, session: &Session) -> Result<(), EditsError> {
         let steps = session.steps.len();
         let check = |index: usize| {
@@ -174,7 +180,10 @@ impl Edits {
                 } => {}
             }
         }
-        Ok(())
+        match (0..steps).find(|i| !seen.contains(i)) {
+            Some(i) => Err(EditsError::MissingStep(i)),
+            None => Ok(()),
+        }
     }
 }
 
@@ -466,5 +475,22 @@ mod tests {
         let err = apply_edits(&s, &e).unwrap_err();
         assert_eq!(err, EditsError::DuplicateIndex(2));
         assert!(err.to_string().contains("step 2"), "{err}");
+    }
+
+    #[test]
+    fn every_recorded_step_must_be_listed() {
+        let s = session5();
+        let mut e = Edits::for_session(&s);
+        e.steps.remove(3);
+        let err = apply_edits(&s, &e).unwrap_err();
+        assert_eq!(err, EditsError::MissingStep(3));
+        assert_eq!(
+            err.to_string(),
+            "edits.json does not list step 3 of the recording"
+        );
+        // A deleted entry still lists its step.
+        let mut e = Edits::for_session(&s);
+        e.steps[3].deleted = true;
+        assert_eq!(e.validate(&s), Ok(()));
     }
 }
