@@ -486,6 +486,11 @@ impl Doc {
 
     /// Stores text being typed without saving or creating an undo step.
     pub fn set_pending_text(&mut self, entry: usize, text: String) {
+        self.set_pending_text_at(entry, text, Instant::now());
+    }
+
+    /// [`Doc::set_pending_text`], typed at `now`.
+    pub fn set_pending_text_at(&mut self, entry: usize, text: String, now: Instant) {
         if self.read_only.is_some() {
             return;
         }
@@ -493,7 +498,7 @@ impl Doc {
             self.commit_pending();
         }
         self.pending = Some((entry, text));
-        self.last_typed = Some(Instant::now());
+        self.last_typed = Some(now);
     }
 
     /// Turns pending text into one `set_text`. Text equal to what the entry
@@ -1125,16 +1130,13 @@ mod tests {
         let idle = Duration::from_secs(1);
         let t0 = Instant::now();
         assert!(!doc.commit_pending_if_idle(t0, idle), "nothing pending");
-        doc.set_pending_text(0, "Open **Suppliers**".into());
+        doc.set_pending_text_at(0, "Open **Suppliers**".into(), t0);
         assert!(!doc.commit_pending_if_idle(t0 + Duration::from_millis(500), idle));
         assert!(doc.edits.steps[0].text.is_none());
         assert!(!dir.join(EDITS_FILE).exists());
-        let left = doc
-            .pending_idle_remaining(t0 + Duration::from_millis(500), idle)
-            .unwrap();
-        assert!(
-            left >= Duration::from_millis(500) && left < Duration::from_millis(600),
-            "{left:?}"
+        assert_eq!(
+            doc.pending_idle_remaining(t0 + Duration::from_millis(500), idle),
+            Some(Duration::from_millis(500))
         );
         assert!(doc.commit_pending_if_idle(t0 + Duration::from_millis(1100), idle));
         assert_eq!(
@@ -1155,11 +1157,12 @@ mod tests {
         assert!(doc.set_text(0, Some("Before".into())));
         let idle = Duration::from_secs(1);
         let t0 = Instant::now();
-        doc.set_pending_text(0, "B".into());
-        doc.set_pending_text(0, "Be".into());
-        doc.set_pending_text(0, "Bef".into());
-        assert!(doc.commit_pending_if_idle(Instant::now() + Duration::from_millis(1100), idle));
-        assert!(t0.elapsed() < idle, "the burst took over a second");
+        doc.set_pending_text_at(0, "B".into(), t0);
+        doc.set_pending_text_at(0, "Be".into(), t0 + Duration::from_millis(400));
+        doc.set_pending_text_at(0, "Bef".into(), t0 + Duration::from_millis(800));
+        // Each key restarts the wait: 1.1 s after the first, not yet idle.
+        assert!(!doc.commit_pending_if_idle(t0 + Duration::from_millis(1100), idle));
+        assert!(doc.commit_pending_if_idle(t0 + Duration::from_millis(1800), idle));
         assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Bef"));
         assert!(doc.undo());
         assert_eq!(doc.edits.steps[0].text.as_deref(), Some("Before"));
