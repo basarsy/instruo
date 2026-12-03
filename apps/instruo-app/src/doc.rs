@@ -891,7 +891,7 @@ mod tests {
         assert!(doc.set_details(DocumentInfo::default(), vec!["northwind".into()]));
         assert!(doc.set_text(0, Some("Open **Northwind** details.".into())));
         assert!(
-            doc.add_after(2, "Ask **Northwind**.".into(), None)
+            doc.add_after(2, "Ask **Northwind** at jane@example.com.".into(), None)
                 .is_some()
         );
         assert_eq!(doc.add_after(3, String::new(), None), Some(4));
@@ -916,7 +916,11 @@ mod tests {
         assert!(!typed.contains("jane.doe"), "{typed}");
         assert_eq!(rows[2], None, "deleted");
         let added = visible(&rows[3]);
-        assert!(added.contains("[REDACTED]") && !added.contains("Northwind"));
+        assert!(added.contains("[REDACTED]"), "{added}");
+        assert!(
+            !added.contains("Northwind") && !added.contains("jane@"),
+            "{added}"
+        );
         assert_eq!(rows[4], None, "added without text");
 
         // The export path with no flags gives the same sentences.

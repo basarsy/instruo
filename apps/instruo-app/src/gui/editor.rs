@@ -75,6 +75,7 @@ impl Editor {
         self.keep_selection_valid(&rows);
         self.sync_text();
         self.sync_redacted();
+        let version_at_start = self.doc.version();
 
         let back = self.top_bar(ui);
         egui::Panel::left("steps")
@@ -90,6 +91,11 @@ impl Editor {
             self.details = None;
         }
         self.export.show(ui.ctx(), &mut self.doc, &self.ocr);
+        // Rows drawn earlier in this frame used the sentences from before a
+        // change made later in it (e.g. a term saved in Details): draw again.
+        if self.doc.version() != version_at_start {
+            ui.ctx().request_repaint();
+        }
         if back {
             self.doc.commit_pending();
         }
