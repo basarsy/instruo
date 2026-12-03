@@ -20,6 +20,11 @@
   // title, so the e2e driver can click it without asking UI Automation
   // anything first: any UI Automation query into the page would build
   // Chromium's accessibility tree and hide the first-click problem under test.
+  // ?label=... names the window (several windows in one test);
+  // ?prefill=... starts the field with a value.
+  const params = new URLSearchParams(location.search);
+  const label = params.get('label') || 'Edge e2e form';
+  if (params.has('prefill')) document.getElementById('name').value = params.get('prefill');
   function report() {
     const r = document.getElementById('name').getBoundingClientRect();
     const dpr = window.devicePixelRatio;
@@ -27,7 +32,7 @@
     const top = window.outerHeight - window.innerHeight - border;
     const x = Math.round((window.screenX + border + r.left + r.width / 2) * dpr);
     const y = Math.round((window.screenY + top + r.top + r.height / 2) * dpr);
-    document.title = 'Edge e2e form @' + x + ',' + y;
+    document.title = label + ' @' + x + ',' + y;
   }
   window.addEventListener('load', () => setTimeout(report, 300));
   window.addEventListener('resize', report);

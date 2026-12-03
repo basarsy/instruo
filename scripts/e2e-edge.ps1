@@ -1,13 +1,19 @@
 # End-to-end check of the first click into a freshly opened Chromium app.
 #
 # Chromium builds its UI Automation tree only when first asked about a point
-# in its page, so the recorder's first lookup gets a pane covering the whole
-# page instead of the clicked field. This test opens a fresh Edge window,
-# records one click into a text field and some typing, and checks that the
-# step names the field and keeps the typed text.
+# in its page, so the recorder's first lookup in a page gets a pane covering
+# the page instead of the clicked field. The recorder repeats that lookup.
+# Two fresh Edge windows are recorded:
+#   1. "typing": a click on the window's title bar first (it must not use up
+#      the retry), then a click into an empty field and some typing. The
+#      click must name the field, the typed text must be kept, and the
+#      recorder's trace must show the retry ran (so the test cannot pass
+#      because something else built the tree).
+#   2. "prefilled": a click into a field that already holds text, no
+#      typing. No typed-text step may appear.
 #
-# The driver must not query UI Automation before the click (that would build
-# the tree and hide the problem): the page reports the field's screen
+# The driver must not query UI Automation before the clicks (that would
+# build the tree and hide the problem): each page reports its field's screen
 # position in its window title, read with GetWindowText.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/e2e-edge.ps1 -Exe target/debug/instruo.exe [-Out <dir>]
@@ -22,10 +28,12 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
 public static class EW {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   public delegate bool P(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -41,7 +49,7 @@ public static class EW {
     mouse_event(2,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(4,0,0,0,UIntPtr.Zero); }
 }
 '@
-# Same pixel space as the recorder and the page's reported coordinates.
+# Same pixel space as the recorder and the pages' reported coordinates.
 [void][EW]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
 
 $failures = [System.Collections.Generic.List[string]]::new()
@@ -53,18 +61,42 @@ if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $session = Join-Path $Out 'session'
 $log = Join-Path $Out 'recorder.log'
-$profileDir = Join-Path $Out 'edge-profile'
 
 $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $edge) { throw 'Microsoft Edge not found' }
-$page = ([Uri](Join-Path $PSScriptRoot 'e2e-edge/form.html')).AbsoluteUri
+$form = ([Uri](Join-Path $PSScriptRoot 'e2e-edge/form.html')).AbsoluteUri
+
+# Opens a fresh Edge window (own profile) and returns its handle and the
+# field centre it reports.
+function Open-Form([string]$label, [string]$query) {
+    $profileDir = Join-Path $Out "edge-$label"
+    Start-Process $edge -ArgumentList @("--app=$form?label=$label$query", "--user-data-dir=`"$profileDir`"", '--no-first-run',
+        '--no-default-browser-check', '--disable-features=msEdgeFirstRunExperience', '--window-position=80,60', '--window-size=760,520')
+    $title = $null; $h = [IntPtr]::Zero
+    $until = (Get-Date).AddSeconds(30)
+    while (-not ($title -and $title -match '@(\d+),(\d+)$')) {
+        if ((Get-Date) -gt $until) { throw "Edge window '$label' did not report the field position (title: '$title')" }
+        Start-Sleep -Milliseconds 200
+        $h = [EW]::Find("$label @", [ref]$title)
+    }
+    $r = New-Object EW+RECT; [void][EW]::GetWindowRect($h, [ref]$r)
+    $x = [int]$Matches[1]; $y = [int]$Matches[2]
+    Write-Output "window '$label' at ($($r.L),$($r.T))-($($r.R),$($r.B)), field centre ($x, $y)" | Out-Host
+    [EW]::keybd_event(0x12,0,0,[UIntPtr]::Zero); [EW]::keybd_event(0x12,0,2,[UIntPtr]::Zero)
+    [void][EW]::SetForegroundWindow($h); Start-Sleep -Milliseconds 500
+    @{ Handle = $h; Rect = $r; X = $x; Y = $y; Profile = $profileDir }
+}
 
 $proc = $null
+$windows = @()
 try {
-    # --- recorder first, so the Edge window is opened while recording --------
-    $proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
-        -ArgumentList @('record', '--title', '"First click into Edge"', '--out', "`"$session`"", '--duration', '90')
+    # Per-click trace, including the retry line asserted below.
+    $env:INSTRUO_TRACE_TIMING = '1'
+    try {
+        $proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
+            -ArgumentList @('record', '--title', '"First click into Edge"', '--out', "`"$session`"", '--duration', '120')
+    } finally { Remove-Item Env:INSTRUO_TRACE_TIMING -ErrorAction SilentlyContinue }
     $null = $proc.Handle
     $until = (Get-Date).AddSeconds(30)
     while (-not ((Test-Path $log) -and ((Get-Content $log -Raw -ErrorAction SilentlyContinue) -match 'Perform the task now'))) {
@@ -72,30 +104,26 @@ try {
         Start-Sleep -Milliseconds 100
     }
 
-    Start-Process $edge -ArgumentList @("--app=$page", "--user-data-dir=`"$profileDir`"", '--no-first-run',
-        '--no-default-browser-check', '--window-position=80,60', '--window-size=760,520')
-    $title = $null; $h = [IntPtr]::Zero
-    $until = (Get-Date).AddSeconds(30)
-    while (-not ($title -and $title -match '@(\d+),(\d+)$')) {
-        if ((Get-Date) -gt $until) { throw "Edge did not report the field position (title: '$title')" }
-        Start-Sleep -Milliseconds 200
-        $h = [EW]::Find('Edge e2e form', [ref]$title)
-    }
-    $x = [int]$Matches[1]; $y = [int]$Matches[2]
-    Write-Output "field centre reported at ($x, $y)"
-    [EW]::keybd_event(0x12,0,0,[UIntPtr]::Zero); [EW]::keybd_event(0x12,0,2,[UIntPtr]::Zero)
-    [void][EW]::SetForegroundWindow($h); Start-Sleep -Milliseconds 500
-
-    # --- the first click into the app, then typing --------------------------
-    [EW]::Click($x, $y); Start-Sleep -Milliseconds 700
+    # 1. typing: title bar first, then the field, then typing.
+    $w = Open-Form 'typing' ''; $windows += $w
+    [EW]::Click($w.Rect.L + 200, $w.Rect.T + 12); Start-Sleep -Milliseconds 700
+    [EW]::Click($w.X, $w.Y); Start-Sleep -Milliseconds 700
     [System.Windows.Forms.SendKeys]::SendWait('Northwind'); Start-Sleep -Milliseconds 700
-    [EW]::Click($x, $y + 120); Start-Sleep -Milliseconds 1000   # settle the typed text with a click below the form
+    [EW]::Click($w.X, $w.Y + 120); Start-Sleep -Milliseconds 1000   # settle the typed text
+
+    # 2. prefilled: click the field, do not type.
+    $w = Open-Form 'prefilled' '&prefill=PN-PREFILLED'; $windows += $w
+    [EW]::Click($w.X, $w.Y); Start-Sleep -Milliseconds 1000
+    [EW]::Click($w.X, $w.Y + 120); Start-Sleep -Milliseconds 1000
+
     [System.Windows.Forms.SendKeys]::SendWait('^+{F9}')
     if (-not $proc.WaitForExit(30000)) { $proc.Kill() }
 } finally {
-    Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" |
-        Where-Object { $_.CommandLine -like "*$profileDir*" } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+    foreach ($w in $windows) {
+        Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" |
+            Where-Object { $_.CommandLine -like "*$($w.Profile)*" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+    }
     if ($proc -and -not $proc.HasExited) { $proc.Kill() }
 }
 Write-Output '--- recorder output ---'; Get-Content $log; Write-Output '-----------------------'
@@ -104,17 +132,24 @@ $json = Join-Path $session 'session.json'
 Check (Test-Path $json) 'session.json written'
 if (Test-Path $json) {
     $s = Get-Content $json -Raw | ConvertFrom-Json
-    $steps = @($s.steps | Where-Object { $_.window.title -like 'Edge e2e form*' })
-    Check ($steps.Count -ge 2) "at least 2 steps in the Edge window (got $($steps.Count))"
-    if ($steps.Count -ge 1) {
-        $first = $steps[0]
-        Check ($first.action.kind -eq 'click' -and $first.element.name -eq 'Supplier name') `
-            "first click names the field (got $($first.action.kind) on '$($first.element.name)')"
-    }
-    $typed = @($steps | Where-Object { $_.action.kind -eq 'enter_text' })
+
+    $typing = @($s.steps | Where-Object { $_.window.title -like 'typing @*' })
+    $fieldClick = @($typing | Where-Object { $_.action.kind -eq 'click' }) | Select-Object -Index 1
+    Check ($null -ne $fieldClick -and $fieldClick.element.name -eq 'Supplier name') `
+        "click into the page after a title-bar click names the field (got '$($fieldClick.element.name)')"
+    $typed = @($typing | Where-Object { $_.action.kind -eq 'enter_text' })
     Check ($typed.Count -ge 1 -and $typed[0].action.text -eq 'Northwind' -and $typed[0].element.name -eq 'Supplier name') `
         "typed text is kept on the field (got '$($typed[0].action.text)' on '$($typed[0].element.name)')"
+
+    $prefilled = @($s.steps | Where-Object { $_.window.title -like 'prefilled @*' })
+    $firstPre = @($prefilled | Where-Object { $_.action.kind -eq 'click' }) | Select-Object -First 1
+    Check ($null -ne $firstPre -and $firstPre.element.name -eq 'Supplier name') `
+        "first click into the prefilled page names the field (got '$($firstPre.element.name)')"
+    Check (@($prefilled | Where-Object { $_.action.kind -eq 'enter_text' }).Count -eq 0) `
+        'a prefilled field that was only clicked gives no typed-text step'
 }
+$logText = Get-Content $log -Raw -ErrorAction SilentlyContinue
+Check ($logText -match 'first lookup in a new window retried') 'the recorder retried the first lookup in a fresh page (the test exercised the fix)'
 
 if ($failures.Count -gt 0) { Write-Output "`n$($failures.Count) check(s) failed."; exit 1 }
 Write-Output "`nAll Edge e2e checks passed."

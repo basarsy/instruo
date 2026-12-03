@@ -19,7 +19,8 @@ pub const RETRY_MAX: u32 = 8;
 
 /// Whether `element` (a pane or document when `container`) looks like the
 /// stand-in for a page whose tree is not built yet: it covers at least half
-/// of the window it was clicked in.
+/// of `window`, the innermost window under the click (for a browser, the
+/// page's own window, so pages embedded in a larger window are covered too).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn looks_unbuilt(container: bool, element: Option<Rect>, window: Option<Rect>) -> bool {
     let (Some(el), Some(win)) = (element, window) else {

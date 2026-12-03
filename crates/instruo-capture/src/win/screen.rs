@@ -164,6 +164,27 @@ pub fn root_window_at(pt: Point) -> Option<HWND> {
     }
 }
 
+/// The innermost window under a screen point (for a browser, the page's own
+/// window rather than the frame around it), with its rectangle.
+pub fn child_window_at(pt: Point) -> Option<(HWND, Rect)> {
+    // SAFETY: pure queries; out-pointer sized to RECT.
+    unsafe {
+        let hwnd = WindowFromPoint(POINT { x: pt.x, y: pt.y });
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let rect = Rect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        };
+        (!rect.is_empty()).then_some((hwnd, rect))
+    }
+}
+
 /// Windows that belong to the terminal running the recorder; clicks on them
 /// are not part of the procedure. Covers classic conhost (the console window
 /// itself) and Windows Terminal (which owns the pseudo console window).

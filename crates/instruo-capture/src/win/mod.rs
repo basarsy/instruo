@@ -217,9 +217,10 @@ struct Recorder<'a, F> {
     sampler: FieldSampler,
     /// Report per-click timing (`INSTRUO_TRACE_TIMING`).
     trace: bool,
-    /// Top-level windows clicked at least once: only the first click into a
-    /// window can meet a tree that is not built yet (see `crate::lookup`).
-    clicked_windows: HashSet<isize>,
+    /// Windows whose content already got a settled lookup: an app builds
+    /// its UI Automation tree once per content window (see `crate::lookup`),
+    /// so the retry runs at most once per window.
+    settled_windows: HashSet<isize>,
 }
 
 pub fn record(
@@ -256,7 +257,7 @@ pub fn record(
         unsaved_clicks: 0,
         sampler: FieldSampler::start()?,
         trace: std::env::var_os("INSTRUO_TRACE_TIMING").is_some(),
-        clicked_windows: HashSet::new(),
+        settled_windows: HashSet::new(),
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
@@ -333,30 +334,31 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         let _ = screen::capture_monitor_at(pt);
     }
 
-    /// On the first click into a window, repeats a lookup that returned a
-    /// page-sized pane or document until the app has built its UI Automation
-    /// tree (see `crate::lookup`). Gives up after a few tries, keeping the
-    /// first answer: a click on a page's empty background looks the same.
-    fn settle_first_lookup(
+    /// Repeats a lookup that returned a stand-in for an unbuilt tree (see
+    /// `crate::lookup`) until a different element comes back, at most
+    /// [`lookup::RETRY_MAX`] times. Keeps the first answer when nothing
+    /// changes: a click on a page's empty background looks the same. Chromium
+    /// was observed to go straight from the stand-in pane to the clicked
+    /// element. Returns the element, the time spent waiting and the tries.
+    ///
+    /// The screenshot is taken after this, so on this one click it can show
+    /// up to ~80 ms more of the click's effect; reading the field's value
+    /// early matters more.
+    fn settle_lookup(
         &self,
         pt: Point,
-        root: HWND,
-        first: Option<IUIAutomationElement>,
-    ) -> Option<IUIAutomationElement> {
-        let el = first?;
-        let window = screen::window_info(root).bounds;
-        if !lookup::looks_unbuilt(uia::is_container(&el), uia::bounds(&el), window) {
-            return Some(el);
-        }
-        for _ in 0..lookup::RETRY_MAX {
+        first: IUIAutomationElement,
+    ) -> (IUIAutomationElement, Duration, u32) {
+        let start = Instant::now();
+        for tries in 1..=lookup::RETRY_MAX {
             std::thread::sleep(lookup::RETRY_INTERVAL);
             if let Some(again) = self.uia.element_at(pt)
-                && !self.uia.same_element(&el, &again)
+                && !self.uia.same_element(&first, &again)
             {
-                return Some(again);
+                return (again, start.elapsed(), tries);
             }
         }
-        Some(el)
+        (first, start.elapsed(), lookup::RETRY_MAX)
     }
 
     fn on_click(
@@ -375,17 +377,36 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         // value comes from the sampler as of this click, not a (possibly
         // post-click) re-read.
         let mut element = self.uia.element_at(pt);
-        if let Some(root) = root
-            && self.clicked_windows.insert(root.0 as isize)
+        // Time spent deliberately waiting for an app to build its tree; it
+        // does not count towards a late read (nobody types that fast).
+        let mut settle_wait = Duration::ZERO;
+        if let Some(el) = &element
+            && let Some((hit, hit_rect)) = screen::child_window_at(pt)
+            && !self.settled_windows.contains(&(hit.0 as isize))
+            && lookup::looks_unbuilt(uia::is_container(el), uia::bounds(el), Some(hit_rect))
         {
-            element = self.settle_first_lookup(pt, root, element);
+            self.settled_windows.insert(hit.0 as isize);
+            let (settled, waited, tries) = self.settle_lookup(pt, el.clone());
+            if self.trace {
+                let still = if uia::is_container(&settled) {
+                    ", still a pane or document"
+                } else {
+                    ""
+                };
+                (self.on_event)(RecorderEvent::Trace(format!(
+                    "click {seq}: first lookup in a new window retried {tries} time(s) over {} ms{still}",
+                    waited.as_millis()
+                )));
+            }
+            element = Some(settled);
+            settle_wait = waited;
         }
         timing.mark("element");
         // The clicked field's value is read first, before the slower
         // screenshot and property reads, so the user has had as little time
         // as possible to type into it.
         let first_read = element.as_ref().and_then(uia::editable_value);
-        let read_was_late = at.elapsed() > LATE_READ;
+        let read_was_late = at.elapsed().saturating_sub(settle_wait) > LATE_READ;
         timing.mark("value");
 
         // Settle the previous field, then hand the new one to the sampler
