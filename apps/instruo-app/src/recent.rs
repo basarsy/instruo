@@ -51,6 +51,14 @@ pub fn sessions_root() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("instruo").join("sessions"))
 }
 
+/// `ts` in time zone `tz` as `YYYY-MM-DD HH:MM`, as the home screen shows it
+/// (the GUI passes the system time zone).
+pub fn fmt_minute(ts: Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    ts.to_zoned_datetime(tz.clone())
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +127,11 @@ mod tests {
         assert_eq!(got[1].title, "x");
         fs::remove_dir_all(&root).unwrap();
         assert!(recent_sessions(&root.join("nope"), 10).is_empty());
+    }
+
+    #[test]
+    fn fmt_minute_shows_date_and_time() {
+        let ts = Timestamp::from_second(1_780_000_000).unwrap();
+        assert_eq!(fmt_minute(ts, &jiff::tz::TimeZone::UTC), "2026-05-28 20:26");
     }
 }

@@ -88,6 +88,62 @@ impl Doc {
             .collect()
     }
 
+    /// The procedure title: the edited one if set, else the recorded one.
+    pub fn title(&self) -> &str {
+        self.edits
+            .document
+            .title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(&self.raw.title)
+    }
+
+    /// The sentence (Markdown) to show for `entry`: its text as typed if it
+    /// has one, else the generated sentence; empty for an added step
+    /// without text. `None` when `entry` is out of range.
+    pub fn sentence(&self, entry: usize) -> Option<String> {
+        let e = self.edits.steps.get(entry)?;
+        if let Some(text) = &e.text {
+            return Some(text.clone());
+        }
+        Some(match e.source {
+            StepSource::Recorded(i) => self
+                .raw
+                .steps
+                .get(i)
+                .map(instruo_core::text::instruction_markdown)
+                .unwrap_or_default(),
+            StepSource::Added { .. } => String::new(),
+        })
+    }
+
+    /// Whether `entry` is a recorded step whose generated sentence was
+    /// replaced (an added step's text is its sentence, not a replacement).
+    pub fn has_text_override(&self, entry: usize) -> bool {
+        self.edits
+            .steps
+            .get(entry)
+            .is_some_and(|e| matches!(e.source, StepSource::Recorded(_)) && e.text.is_some())
+    }
+
+    /// The recorded step whose screenshot `entry` shows, if any.
+    pub fn screenshot_source(&self, entry: usize) -> Option<usize> {
+        let source = match self.edits.steps.get(entry)?.source {
+            StepSource::Recorded(i) => Some(i),
+            StepSource::Added { screenshot_from } => screenshot_from,
+        }?;
+        self.raw.steps.get(source)?.screenshot.as_ref()?;
+        Some(source)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.read_only.is_none() && (!self.undo.is_empty() || self.pending.is_some())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.read_only.is_none() && !self.redo.is_empty() && self.pending.is_none()
+    }
+
     fn save(&mut self) {
         match self.edits.save(&self.session_dir) {
             Ok(()) => self.save_error = None,
@@ -492,6 +548,77 @@ mod tests {
         assert!(!doc.remove_box(0, 0));
         assert_eq!(doc.add_after(9, "x".into(), None), None);
         assert_eq!(doc.version(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn title_prefers_the_edited_one() {
+        let dir = temp_session("title");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.title(), "t");
+        let info = DocumentInfo {
+            title: Some("Add a supplier".into()),
+            ..DocumentInfo::default()
+        };
+        assert!(doc.set_document(info));
+        assert_eq!(doc.title(), "Add a supplier");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sentence_is_override_or_generated() {
+        let dir = temp_session("sentence");
+        let mut doc = Doc::open(&dir).unwrap();
+        let generated = instruo_core::text::instruction_markdown(&doc.raw.steps[0]);
+        assert_eq!(doc.sentence(0), Some(generated));
+        assert!(!doc.has_text_override(0));
+        assert!(doc.set_text(0, Some("Open **Suppliers**".into())));
+        assert_eq!(doc.sentence(0).as_deref(), Some("Open **Suppliers**"));
+        assert!(doc.has_text_override(0));
+        assert_eq!(doc.add_after(0, String::new(), None), Some(1));
+        assert_eq!(doc.sentence(1).as_deref(), Some(""));
+        assert!(doc.set_text(1, Some("Press **Tab**.".into())));
+        assert!(
+            !doc.has_text_override(1),
+            "an added step's text is no override"
+        );
+        assert_eq!(doc.sentence(9), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn screenshot_source_needs_a_screenshot() {
+        let dir = temp_session("shotsource");
+        let mut s = Session::load(&dir).unwrap();
+        s.steps[1].screenshot = Some(instruo_core::Screenshot {
+            file: "shots/0002.png".into(),
+            origin: Point { x: 0, y: 0 },
+            width: 4,
+            height: 4,
+        });
+        s.save(&dir).unwrap();
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(doc.screenshot_source(0), None);
+        assert_eq!(doc.screenshot_source(1), Some(1));
+        assert_eq!(doc.add_after(1, "x".into(), Some(1)), Some(2));
+        assert_eq!(doc.screenshot_source(2), Some(1));
+        assert_eq!(doc.add_after(0, "y".into(), None), Some(1));
+        assert_eq!(doc.screenshot_source(1), None);
+        assert_eq!(doc.screenshot_source(9), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn can_undo_and_redo_follow_history() {
+        let dir = temp_session("canundo");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(!doc.can_undo() && !doc.can_redo());
+        doc.set_pending_text(0, "x".into());
+        assert!(doc.can_undo());
+        assert!(doc.undo());
+        assert!(doc.can_redo() && !doc.can_undo());
+        doc.set_pending_text(0, "y".into());
+        assert!(!doc.can_redo(), "typing ends the redo history");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

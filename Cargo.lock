@@ -1481,8 +1481,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "eframe",
- "instruo-capture",
+ "image",
  "instruo-core",
+ "instruo-export",
+ "jiff",
  "rfd",
 ]
 

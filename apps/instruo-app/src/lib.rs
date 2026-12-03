@@ -3,3 +3,4 @@
 
 pub mod doc;
 pub mod recent;
+pub mod selftest;
