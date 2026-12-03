@@ -182,9 +182,6 @@ impl Recording {
                 Err(_) => break,
             }
         }
-        if let (RecState::Done(dir), Some(0)) = (self.recorder.state(), self.saved_steps) {
-            let _ = remove_if_empty(dir);
-        }
     }
 
     fn request_stop(&mut self) {
@@ -200,10 +197,7 @@ impl Recording {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     // The thread ended without saying so (a panic).
-                    let mut reason = "the recorder stopped unexpectedly".to_string();
-                    if let Some(w) = self.warnings.last() {
-                        reason.push_str(&format!(" ({w})"));
-                    }
+                    let reason = self.with_last_warning("the recorder stopped unexpectedly".into());
                     self.recorder.on_finished(Err(reason));
                     break;
                 }
@@ -217,12 +211,24 @@ impl Recording {
             Msg::Step => self.recorder.on_step(),
             Msg::Warning(w) => self.warnings.push(w),
             Msg::Finished(result) => {
-                let result = result.map(|(dir, steps)| {
-                    self.saved_steps = Some(steps);
-                    dir
-                });
+                let result = match result {
+                    Ok((dir, steps)) => {
+                        self.saved_steps = Some(steps);
+                        Ok(dir)
+                    }
+                    Err(reason) => Err(self.with_last_warning(reason)),
+                };
                 self.recorder.on_finished(result);
             }
+        }
+    }
+
+    /// `reason` followed by the recorder's last warning, which often says
+    /// what went wrong first.
+    fn with_last_warning(&self, reason: String) -> String {
+        match self.warnings.last() {
+            Some(w) => format!("{reason} ({w})"),
+            None => reason,
         }
     }
 }
