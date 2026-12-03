@@ -346,7 +346,8 @@ fn step_masks(raw: &Session, redactor: &Redactor, exclusions: &Exclusions) -> Ve
         .iter()
         .map(|s| StepMask {
             blank: exclusions.matches(&s.window),
-            rects: Vec::new(),
+            // Boxes a caller already put on the steps (e.g. an edited session).
+            rects: s.manual_redactions.clone(),
         })
         .collect();
 
@@ -395,6 +396,11 @@ fn masks_by_file(raw: &Session, step_masks: &[StepMask]) -> HashMap<String, Step
 }
 
 /// Applies `redactor` and `exclusions` to a copy of `session`.
+///
+/// Meant for the raw recording. To export with `edits.json` applied, use
+/// [`redact_edited`] on the raw recording instead of passing an edited
+/// session here: only then do masks from deleted steps still apply. Boxes
+/// already on the steps (`manual_redactions`) are kept either way.
 pub fn redact(session: &Session, redactor: &Redactor, exclusions: &Exclusions) -> Redacted {
     redact_edited(session, &Edits::for_session(session), redactor, exclusions)
         .expect("Edits::for_session always validates against its session")
@@ -1117,6 +1123,19 @@ mod tests {
                 "term {term:?} in text {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn redact_keeps_boxes_already_on_the_steps() {
+        let mut s = session();
+        s.steps[0].screenshot = shot("a.png");
+        s.steps[0].manual_redactions = vec![rect(400)];
+        let out = redact(&s, &Redactor::disabled(), &Exclusions::default());
+        assert!(out.masks[0].rects.contains(&rect(400)), "{:?}", out.masks);
+        // Without a screenshot the step's own mask is used; it keeps the box too.
+        s.steps[0].screenshot = None;
+        let out = redact(&s, &Redactor::disabled(), &Exclusions::default());
+        assert!(out.masks[0].rects.contains(&rect(400)), "{:?}", out.masks);
     }
 
     #[test]
