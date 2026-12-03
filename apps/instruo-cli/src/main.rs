@@ -307,6 +307,7 @@ fn record(
         title,
         duration,
         max_clicks,
+        ignore_process: None,
     };
     let mut n = 0usize;
     let session = instruo_capture::record(opts, stop, |ev| match ev {
