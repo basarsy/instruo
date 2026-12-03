@@ -14,6 +14,8 @@ use anyhow::Context;
 use instruo_core::{
     Rect, Session,
     edits::{DocumentInfo, EDITS_FILE, Edits, StepEntry, StepSource},
+    redact::{Exclusions, REDACTED, Redactor, redact_edited},
+    text::instruction_markdown,
 };
 
 /// Most undo steps kept; the oldest is dropped beyond this.
@@ -61,6 +63,33 @@ pub fn edited_index(edits: &Edits, entry: usize) -> Option<usize> {
         .get(entry)
         .filter(|e| e.is_shown())
         .map(|_| steps[..entry].iter().filter(|e| e.is_shown()).count())
+}
+
+/// Each entry's sentence (Markdown) as the export writes it: the same
+/// redactor and the same redaction of the edited recording as
+/// `export_edited` uses. `None` for entries not shown. Pending text is not
+/// included. Should redaction fail, shown entries read `[REDACTED]`: the
+/// raw text is never returned in its place.
+pub fn redacted_sentences(doc: &Doc) -> Vec<Option<String>> {
+    let edits = &doc.edits;
+    let redacted = Redactor::new(&[]).ok().and_then(|r| {
+        let r = r.with_terms(&edits.redaction.always_black_out);
+        redact_edited(&doc.raw, edits, &r, &Exclusions::default()).ok()
+    });
+    (0..edits.steps.len())
+        .map(|entry| {
+            let index = edited_index(edits, entry)?;
+            Some(match &redacted {
+                Some(r) => r
+                    .session()
+                    .steps
+                    .get(index)
+                    .map(instruction_markdown)
+                    .unwrap_or_else(|| REDACTED.to_string()),
+                None => REDACTED.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// Size and modification time of a file, to notice changes made elsewhere.
@@ -847,6 +876,68 @@ mod tests {
         assert_eq!(copy.edits, doc.edits);
         assert_eq!(copy.version(), doc.version());
         assert!(!copy.can_undo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn redacted_sentences_are_what_the_export_writes() {
+        let dir = temp_session("redacted");
+        let mut s = Session::load(&dir).unwrap();
+        s.steps[1].action = Action::EnterText {
+            text: "jane.doe@example.com".into(),
+        };
+        s.save(&dir).unwrap();
+        let mut doc = Doc::open(&dir).unwrap();
+        assert!(doc.set_details(DocumentInfo::default(), vec!["northwind".into()]));
+        assert!(doc.set_text(0, Some("Open **Northwind** details.".into())));
+        assert!(
+            doc.add_after(2, "Ask **Northwind**.".into(), None)
+                .is_some()
+        );
+        assert_eq!(doc.add_after(3, String::new(), None), Some(4));
+        assert!(doc.delete(2));
+
+        let rows = redacted_sentences(&doc);
+        assert_eq!(rows.len(), 5);
+        // As the reader sees it (Markdown escapes removed).
+        let visible = |md: &Option<String>| -> String {
+            instruo_core::text::parse_markdown_bold(md.as_deref().unwrap())
+                .into_iter()
+                .map(|r| r.text)
+                .collect()
+        };
+        let first = visible(&rows[0]);
+        assert!(first.contains("[REDACTED]"), "{first}");
+        assert!(!first.to_lowercase().contains("northwind"), "{first}");
+        assert_ne!(rows[0], doc.sentence(0));
+        let typed = visible(&rows[1]);
+        assert!(doc.sentence(1).unwrap().contains("jane.doe@example.com"));
+        assert!(typed.contains("[REDACTED]"), "{typed}");
+        assert!(!typed.contains("jane.doe"), "{typed}");
+        assert_eq!(rows[2], None, "deleted");
+        let added = visible(&rows[3]);
+        assert!(added.contains("[REDACTED]") && !added.contains("Northwind"));
+        assert_eq!(rows[4], None, "added without text");
+
+        // The export path with no flags gives the same sentences.
+        let redactor = instruo_core::redact::Redactor::new(&[])
+            .unwrap()
+            .with_terms(&doc.edits.redaction.always_black_out);
+        let redacted = instruo_core::redact::redact_edited(
+            &doc.raw,
+            &doc.edits,
+            &redactor,
+            &instruo_core::redact::Exclusions::default(),
+        )
+        .unwrap();
+        let exported: Vec<String> = redacted
+            .session()
+            .steps
+            .iter()
+            .map(instruo_core::text::instruction_markdown)
+            .collect();
+        let shown: Vec<String> = rows.into_iter().flatten().collect();
+        assert_eq!(shown, exported);
         fs::remove_dir_all(&dir).unwrap();
     }
 

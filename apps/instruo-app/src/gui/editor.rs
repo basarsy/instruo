@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
-use instruo_app::doc::{CHANGED_ELSEWHERE, Doc, Row, edited_index};
+use instruo_app::doc::{CHANGED_ELSEWHERE, Doc, Row, edited_index, redacted_sentences};
 
 use super::{
     canvas::{Action, Canvas},
@@ -29,6 +29,9 @@ pub struct Editor {
     /// The `(entry, doc version)` `text` was loaded from.
     text_from: Option<(usize, u64)>,
     focus_text: bool,
+    /// Each entry's sentence as exported (redacted), and the doc version it
+    /// was computed for.
+    redacted: Option<(u64, Vec<Option<String>>)>,
     confirm_reset: bool,
     details: Option<Details>,
     export: ExportUi,
@@ -54,6 +57,7 @@ impl Editor {
             text: String::new(),
             text_from: None,
             focus_text: false,
+            redacted: None,
             confirm_reset: false,
             details: None,
             export: ExportUi::default(),
@@ -70,6 +74,7 @@ impl Editor {
         let rows = self.doc.rows();
         self.keep_selection_valid(&rows);
         self.sync_text();
+        self.sync_redacted();
 
         let back = self.top_bar(ui);
         egui::Panel::left("steps")
@@ -137,6 +142,20 @@ impl Editor {
             self.text = self.doc.sentence(entry).unwrap_or_default();
             self.text_from = Some(from);
         }
+    }
+
+    /// Recomputes the redacted sentences when the document changed.
+    fn sync_redacted(&mut self) {
+        let version = self.doc.version();
+        if self.redacted.as_ref().is_none_or(|(v, _)| *v != version) {
+            self.redacted = Some((version, redacted_sentences(&self.doc)));
+        }
+    }
+
+    /// `entry`'s sentence as the export writes it (redacted), on one line.
+    fn exported_sentence(&self, entry: usize) -> Option<String> {
+        let (_, sentences) = self.redacted.as_ref()?;
+        sentences.get(entry)?.as_deref().map(one_line)
     }
 
     fn select(&mut self, entry: usize) {
@@ -236,14 +255,12 @@ impl Editor {
         let entry = row.entry;
         let selected = self.selected == Some(entry);
         let label = match row.number {
-            Some(n) => {
-                let sentence = if selected {
-                    self.text.clone()
-                } else {
-                    self.doc.sentence(entry).unwrap_or_default()
-                };
-                RichText::new(format!("{n}  {}", one_line(&sentence)))
-            }
+            // As exported: redacted, the way the export writes it. Text
+            // being typed shows here once it is committed.
+            Some(n) => RichText::new(format!(
+                "{n}  {}",
+                self.exported_sentence(entry).unwrap_or_default()
+            )),
             None => RichText::new("New step — type its text").italics().weak(),
         };
         let can_add = row.number.is_some() && self.editable();
@@ -313,6 +330,13 @@ impl Editor {
         }
         if ctrl_enter {
             response.surrender_focus();
+        }
+        // The box holds the text as typed; say when the export differs.
+        if let (Some(exported), Some(typed)) =
+            (self.exported_sentence(entry), self.doc.sentence(entry))
+            && exported != one_line(&typed)
+        {
+            ui.label(RichText::new(format!("In the document: {exported}")).weak());
         }
 
         ui.add_space(4.0);
