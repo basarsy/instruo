@@ -51,10 +51,11 @@ pub fn write_markdown(
             continue;
         }
         writeln!(md, "## {heading}\n")?;
-        for line in body.lines() {
-            writeln!(md, "{}", escape_md(line))?;
+        // Each line is its own paragraph, as in the Word export; a single
+        // newline would join them in Markdown viewers.
+        for line in body.lines().filter(|l| !l.trim().is_empty()) {
+            writeln!(md, "{}\n", escape_md(line))?;
         }
-        writeln!(md)?;
     }
     writeln!(md, "## Procedure\n")?;
 

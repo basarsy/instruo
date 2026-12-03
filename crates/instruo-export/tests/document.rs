@@ -77,6 +77,23 @@ fn markdown_sections_only_when_filled() {
 }
 
 #[test]
+fn markdown_detail_lines_are_separate_paragraphs() {
+    let md = markdown(
+        "md-lines",
+        &ExportOptions {
+            purpose: "Register suppliers.\nOnly for EU vendors.\n\nNot for refunds.".into(),
+            ..Default::default()
+        },
+    );
+    assert!(
+        md.contains(
+            "## Purpose\n\nRegister suppliers.\n\nOnly for EU vendors.\n\nNot for refunds.\n\n## Procedure"
+        ),
+        "{md}"
+    );
+}
+
+#[test]
 fn markdown_unchanged_without_details() {
     let md = markdown("md-default", &ExportOptions::default());
     let row = md.find("| **Recorded on** | ").expect("row");
