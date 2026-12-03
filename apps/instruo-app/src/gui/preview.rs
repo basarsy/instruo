@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread,
 };
@@ -88,6 +88,8 @@ pub struct Previews {
     requests: Sender<Request>,
     results: Receiver<Done>,
     requested: Option<Key>,
+    /// The worker is gone (it panicked): nothing more will render.
+    stopped: bool,
     pub shown: Option<Preview>,
 }
 
@@ -130,6 +132,7 @@ impl Previews {
             requests,
             results,
             requested: None,
+            stopped: false,
             shown: None,
         }
     }
@@ -139,7 +142,15 @@ impl Previews {
     /// an older result for the same step is kept until the current one
     /// arrives only when just this entry's boxes changed since.
     pub fn update(&mut self, ctx: &egui::Context, want: Key, source: StepSource, edits: &Edits) {
-        while let Ok(done) = self.results.try_recv() {
+        loop {
+            let done = match self.results.try_recv() {
+                Ok(done) => done,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.stopped = true;
+                    break;
+                }
+            };
             if done.key.entry != want.entry || done.source.as_ref() != Some(&source) {
                 continue;
             }
@@ -181,10 +192,18 @@ impl Previews {
                 key: want,
                 edits: edits.clone(),
             };
-            if self.requests.send(request).is_ok() {
+            if self.requests.send(request).is_err() {
+                self.stopped = true;
+            } else {
                 self.requested = Some(want);
             }
         }
+    }
+
+    /// Whether the worker has stopped, so a preview not shown yet never
+    /// will be.
+    pub fn stopped(&self) -> bool {
+        self.stopped
     }
 
     /// The preview to draw and whether it is current.
@@ -261,9 +280,16 @@ pub fn framed(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-/// The preview area while the step renders or its screenshot is checked.
-pub fn waiting(ui: &mut egui::Ui) {
+/// The preview area while the step renders or its screenshot is checked,
+/// or the reason it never will when the worker has `stopped`.
+pub fn waiting(ui: &mut egui::Ui, stopped: bool) {
     framed(ui, |ui| {
-        ui.spinner();
+        if stopped {
+            ui.colored_label(ui.visuals().error_fg_color, STOPPED);
+        } else {
+            ui.spinner();
+        }
     });
 }
+
+pub const STOPPED: &str = "The preview stopped working. Reopen the recording.";

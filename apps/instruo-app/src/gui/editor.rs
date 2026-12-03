@@ -391,6 +391,7 @@ impl Editor {
             .update(ui.ctx(), want, source, &self.doc.edits);
         let editable = self.editable();
         let checking = self.ocr.running();
+        let stopped = self.previews.stopped();
         let mut action = None;
         match self.previews.get(want) {
             Some((p, current)) => match &p.outcome {
@@ -398,7 +399,7 @@ impl Editor {
                 // check is over (it failed): then the export has no text
                 // masks for it either. An older one is never shown.
                 Outcome::Image { unscanned, .. } if *unscanned && (checking || !current) => {
-                    waiting(ui);
+                    waiting(ui, stopped && !current);
                 }
                 Outcome::Image {
                     rendered, texture, ..
@@ -407,6 +408,9 @@ impl Editor {
                     action = self
                         .canvas
                         .show(ui, rendered, texture, boxes, editable, !current);
+                    if stopped && !current {
+                        ui.colored_label(ui.visuals().error_fg_color, preview::STOPPED);
+                    }
                     if editable {
                         ui.add_space(4.0);
                         ui.label(RichText::new(CAPTION).weak());
@@ -421,7 +425,7 @@ impl Editor {
                     ui.colored_label(ui.visuals().error_fg_color, text);
                 }
             },
-            None => waiting(ui),
+            None => waiting(ui, stopped),
         }
         match action {
             Some(Action::Add(rect)) => {
