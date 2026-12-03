@@ -383,7 +383,7 @@ fn edit(session_dir: &Path) -> Result<()> {
         .with_context(|| format!("loading session from {}", session_dir.display()))?;
     let exe = std::env::current_exe().context("locating instruo.exe")?;
     let Some(app) = find_app(&exe) else {
-        bail!("instruo-app.exe was not found next to instruo.exe");
+        bail!("instruo-app.exe was not found next to instruo.exe or in its parent folder");
     };
     std::process::Command::new(&app)
         .arg(session_dir)

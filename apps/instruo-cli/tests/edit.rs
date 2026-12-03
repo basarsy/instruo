@@ -29,6 +29,10 @@ fn edit_without_app_fails_with_message() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(stderr.contains("instruo-app.exe was not found"), "{stderr}");
+    assert!(
+        stderr
+            .contains("instruo-app.exe was not found next to instruo.exe or in its parent folder"),
+        "{stderr}"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
