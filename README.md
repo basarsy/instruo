@@ -59,12 +59,16 @@ needed. Each program is a single file; delete the folder to remove it.
 Recordings stay in `%LOCALAPPDATA%\instruo\sessions\` until you delete
 them.
 
+The programs are not code-signed, so on first start Windows SmartScreen
+may show "Windows protected your PC": click **More info**, then **Run
+anyway**. On a managed laptop, IT policy may need to allow them.
+
 To build it from source instead, see [Building](#building).
 
 ## Status
 
-Version 0.2.0. The editor is complete (parts 1 to 3): record, fix the
-steps and export from the app. The command line records and exports the
+Version 0.2.0. The editor is complete: you can record, fix the steps and
+export, all from the app. The command line records and exports the
 same recordings.
 
 ## Principles
@@ -184,7 +188,10 @@ folder up (where the zip puts it).
 `instruo-app.exe --self-test <session>` opens a recording and renders each
 step the way the editor and the export do, without opening a window or
 changing the recording, then prints `self-test ok: …`. It is a quick check
-that the app works on a machine.
+that the app works on a machine. Run it as
+`cmd /c "instruo-app.exe --self-test <recording folder>"`: PowerShell does
+not wait for windowed programs like `instruo-app.exe`, so its output would
+be lost.
 
 ### Edited recordings
 
