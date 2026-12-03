@@ -35,7 +35,8 @@ impl fmt::Display for Unscanned {
 impl std::error::Error for Unscanned {}
 
 /// Writes the edited recording as Word to `out` (a file) or as Markdown
-/// into `out` (a folder) and returns the written file. Fails with
+/// into a new folder `procedure` (or `procedure (2)`, …) inside `out` (a
+/// folder), and returns the written file. Fails with
 /// [`Unscanned`] when screenshots have no OCR result in `ocr` and
 /// `allow_unscanned` is false.
 pub fn export_edited(
@@ -84,10 +85,41 @@ pub fn export_edited(
             Ok(out.to_path_buf())
         }
         ExportFormat::Markdown => {
-            write_markdown(session_dir, &prepared.redacted, &prepared.options, out)?;
-            Ok(out.join("procedure.md"))
+            // Its own folder, so picking the recording's folder (where the
+            // dialog starts) never mixes the export with the recording.
+            let folder = new_procedure_folder(out);
+            check_outside_recording(&folder)?;
+            write_markdown(session_dir, &prepared.redacted, &prepared.options, &folder)?;
+            Ok(folder.join("procedure.md"))
         }
     }
+}
+
+/// A folder named `procedure` in `picked` that does not exist yet:
+/// `procedure`, else `procedure (2)`, `procedure (3)`, …
+fn new_procedure_folder(picked: &Path) -> PathBuf {
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            "procedure".to_string()
+        } else {
+            format!("procedure ({n})")
+        };
+        let folder = picked.join(name);
+        if !folder.exists() {
+            return folder;
+        }
+        n += 1;
+    }
+}
+
+/// Fails when `folder` holds a recording (`session.json`): the exported
+/// files must not end up next to the unredacted screenshots and data.
+fn check_outside_recording(folder: &Path) -> anyhow::Result<()> {
+    if folder.join("session.json").exists() {
+        anyhow::bail!("Choose a folder outside the recording for the export.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -185,6 +217,7 @@ mod tests {
         let app_out = dir.join("app-md");
         let written =
             export_edited(&dir, &doc, &ocr, ExportFormat::Markdown, &app_out, false).unwrap();
+        let app_out = app_out.join("procedure");
         assert_eq!(written, app_out.join("procedure.md"));
 
         // The CLI's path with no flags, called directly.
@@ -221,6 +254,38 @@ mod tests {
             "{:?}",
             app.iter().map(|f| &f.0).collect::<Vec<_>>()
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn markdown_goes_into_a_new_procedure_folder() {
+        let dir = setup("mdfolder");
+        let doc = Doc::open(&dir).unwrap();
+        let ocr = OcrCache::default();
+        // The recording's own folder, as the dialog suggests it.
+        let first = export_edited(&dir, &doc, &ocr, ExportFormat::Markdown, &dir, true).unwrap();
+        assert_eq!(first, dir.join("procedure").join("procedure.md"));
+        assert!(dir.join("procedure").join("images").is_dir());
+        assert!(!dir.join("procedure.md").exists());
+        assert!(!dir.join("images").exists());
+        let second = export_edited(&dir, &doc, &ocr, ExportFormat::Markdown, &dir, true).unwrap();
+        assert_eq!(second, dir.join("procedure (2)").join("procedure.md"));
+        let third = export_edited(&dir, &doc, &ocr, ExportFormat::Markdown, &dir, true).unwrap();
+        assert_eq!(third, dir.join("procedure (3)").join("procedure.md"));
+        assert!(first.exists() && second.exists() && third.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn markdown_is_never_written_into_a_recording() {
+        let dir = setup("mdrecording");
+        let err = check_outside_recording(&dir).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Choose a folder outside the recording for the export."
+        );
+        assert!(check_outside_recording(&dir.join("shots")).is_ok());
+        assert!(check_outside_recording(&dir.join("procedure")).is_ok());
         fs::remove_dir_all(&dir).unwrap();
     }
 
