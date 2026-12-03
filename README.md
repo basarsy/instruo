@@ -219,3 +219,7 @@ powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\re
    or a configured endpoint).
 3. Voice narration with local Whisper.
 4. Re-record and diff to produce a new revision when the UI changes.
+
+## License
+
+[MIT](LICENSE)
