@@ -8,11 +8,39 @@ sop record --title "Submit a change request"     # do the task, then Ctrl+Shift+
 sop export <session-dir> --doc-number WI-QA-0042 --revision A --author "J. Doe"
 ```
 
-Example output for one step:
+## What you get
 
-> **Step 4**
-> Click the **Save** button.
-> *(screenshot cropped to the window, with the Save button outlined in red)*
+Each click becomes a numbered step: an instruction written from the
+control's UI Automation name and type, and a screenshot cropped to the
+window with the control outlined in red. These are real, unedited exports
+(the recording scripts are in [`scripts/demo.ps1`](scripts/demo.ps1)).
+
+> **4.** Type **"\[REDACTED\]"** into the **Contact email** field.
+>
+> ![Step 4: the Contact email field outlined in red, its value blacked out](docs/images/step-type-redacted.png)
+
+The email address is replaced in the text and blacked out in the
+screenshot (see [Redaction](#redaction)).
+
+> **7.** Click the **Submit** button.
+>
+> ![Step 7: the Submit button outlined in red](docs/images/step-click-submit.png)
+
+<details>
+<summary>A desktop app: Windows Calculator</summary>
+
+> **6.** Click the **Equals** button.
+>
+> ![Step 6: the Equals button outlined in Windows Calculator](docs/images/step-calculator.png)
+
+</details>
+
+## Install
+
+Download `sop-<version>-windows-x64.zip` from
+[Releases](https://github.com/basarsy/sop-recorder/releases), unzip it and
+run `sop.exe` from a terminal. Windows 10 or 11, x64. Or build it from
+source (see [Building](#building)).
 
 ## Status
 
@@ -143,6 +171,8 @@ Also included:
 - Actions are pinned to commit SHAs and updated by Dependabot.
 - A daily workflow re-checks advisories.
 - Every push to `main` builds a release `sop.exe` artifact.
+- Pushing a `v*` tag that matches the `sop-cli` version publishes a GitHub
+  release with a zipped `sop.exe` and its SHA-256.
 
 Run the gates locally:
 
@@ -154,11 +184,26 @@ cargo deny check            # cargo install --locked cargo-deny
 powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.exe   # hands off the mouse
 ```
 
+`scripts/demo.ps1` records real apps (a web form in Edge, Calculator,
+Notepad) and exports them; it is how the images above were made. It also
+takes over the mouse and keyboard:
+
+```
+powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\release\sop.exe -Scenario web,calculator"
+```
+
 ## Known limitations (M1)
 
 - Text typed into a field and then left with Tab instead of a click is
   recorded at the next click; fields reached only by keyboard are not
   recorded.
+- Text typed into document-style editors (for example Windows 11 Notepad)
+  is not recorded; only single-value fields are read.
+- WinUI 3 apps (for example Windows 11 Notepad) can report the wrong
+  control for menu clicks, and menus opened from them show as a
+  location-only step.
+- Ticking a checkbox is written as "Tick or untick"; the resulting state is
+  not read.
 - Apps without UI Automation support (Citrix/RDP sessions, some legacy or
   custom-drawn UIs) produce location-only steps. An OCR fallback is planned.
 - Screenshot redaction depends on OCR, which can miss small or unusual

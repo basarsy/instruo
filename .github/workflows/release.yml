@@ -1,0 +1,50 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds sop.exe and publishes a GitHub release
+# with it. The tag must match the sop-cli version in apps/sop-cli/Cargo.toml.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # create the release and upload the binary
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - name: Check the tag matches the crate version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path apps/sop-cli/Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            Write-Output "::error::Tag $env:GITHUB_REF_NAME does not match sop-cli version $version."
+            exit 1
+          }
+      - run: cargo test --workspace --locked
+      - run: cargo build --release -p sop-cli --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "sop-$env:GITHUB_REF_NAME-windows-x64"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/sop.exe, README.md $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $name = "sop-$env:GITHUB_REF_NAME-windows-x64"
+          gh release create $env:GITHUB_REF_NAME "$name.zip" "$name.zip.sha256" --title $env:GITHUB_REF_NAME --generate-notes --verify-tag

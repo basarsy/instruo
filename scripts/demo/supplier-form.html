@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New supplier - Purchasing</title>
+<style>
+  :root { --ink: #1f2933; --muted: #616e7c; --line: #cbd2d9; --accent: #2457c5; --bg: #f5f7fa; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.4 "Segoe UI", system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: #fff; border-bottom: 1px solid var(--line); padding: 14px 28px; font-weight: 600; }
+  header span { color: var(--muted); font-weight: 400; }
+  main { max-width: 640px; margin: 28px auto; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 24px 28px; }
+  h1 { font-size: 20px; margin: 0 0 18px; }
+  .row { display: grid; grid-template-columns: 170px 1fr; align-items: center; gap: 12px; margin-bottom: 14px; }
+  label, .lbl { color: var(--muted); }
+  .radios { display: flex; gap: 22px; }
+  .radios label { color: var(--ink); }
+  input[type=text], input[type=email] { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 5px; width: 100%; }
+  .check { display: flex; gap: 8px; align-items: center; margin: 18px 0; }
+  .actions { display: flex; gap: 10px; justify-content: flex-end; }
+  button { font: inherit; padding: 8px 18px; border-radius: 5px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #done { display: none; margin-top: 16px; padding: 10px 12px; border-radius: 5px; background: #e3f9e5; color: #0e5814; }
+</style>
+</head>
+<body>
+<header>Purchasing <span>/ Suppliers / New</span></header>
+<main>
+  <h1>Register a new supplier</h1>
+  <form id="f" onsubmit="event.preventDefault(); document.getElementById('done').style.display='block';">
+    <div class="row"><label for="name">Supplier name</label><input id="name" type="text" autocomplete="off"></div>
+    <div class="row"><label for="vat">VAT number</label><input id="vat" type="text" autocomplete="off"></div>
+    <div class="row"><label for="email">Contact email</label><input id="email" type="email" autocomplete="off"></div>
+    <div class="row"><span class="lbl">Payment method</span>
+      <div class="radios"><label><input type="radio" name="pay"> Bank transfer</label><label><input type="radio" name="pay"> Card</label></div></div>
+    <div class="check"><input id="terms" type="checkbox"><label for="terms">Payment terms approved by finance</label></div>
+    <div class="actions"><button type="button">Cancel</button><button class="primary" type="submit">Submit</button></div>
+  </form>
+  <div id="done">Supplier submitted for approval.</div>
+</main>
+</body>
+</html>
