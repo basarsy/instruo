@@ -206,6 +206,57 @@ fn escaped_email_in_bold_override_is_redacted() {
     }
 }
 
+/// Edits that put the black-out term `Northwind` in a step's text, the title
+/// and the purpose.
+fn term_edits(session: &Session) -> Edits {
+    let mut edits = Edits::for_session(session);
+    edits.steps[0].text = Some("Open the Northwind account.".to_string());
+    edits.document.title = Some("Northwind onboarding".to_string());
+    edits.document.purpose = "Set up Northwind.".to_string();
+    edits.redaction.always_black_out = vec!["northwind".to_string()];
+    edits
+}
+
+#[test]
+fn black_out_terms_reach_step_text_title_and_purpose() {
+    let f = Fixture::new("black-out-terms");
+    let session = f.session();
+    term_edits(&session).save(&f.dir).unwrap();
+    let out = f.export(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let md = f.procedure();
+    assert!(!md.contains("Northwind"), "{md}");
+    assert!(md.contains(r"# \[REDACTED\] onboarding"), "{md}");
+    assert!(md.contains(r"Open the \[REDACTED\] account."), "{md}");
+    assert!(md.contains(r"Set up \[REDACTED\]."), "{md}");
+}
+
+#[test]
+fn author_flag_is_redacted() {
+    let f = Fixture::new("author-redacted");
+    f.session();
+    let out = f.export(&["--author", "jane@example.com"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let md = f.procedure();
+    assert!(md.contains(r"| **Author** | \[REDACTED\] |"), "{md}");
+    assert!(!md.contains("jane@example.com"), "{md}");
+}
+
+#[test]
+fn no_redact_leaves_terms_and_emails_as_written() {
+    let f = Fixture::new("no-redact");
+    let session = f.session();
+    term_edits(&session).save(&f.dir).unwrap();
+    let out = f.export(&["--no-redact", "--author", "jane@example.com"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let md = f.procedure();
+    assert!(md.contains("# Northwind onboarding"), "{md}");
+    assert!(md.contains("Open the Northwind account."), "{md}");
+    assert!(md.contains("Set up Northwind."), "{md}");
+    assert!(md.contains("jane@example.com"), "{md}");
+    assert!(!md.contains("REDACTED"), "{md}");
+}
+
 #[test]
 fn show_prints_edited_steps() {
     let f = Fixture::new("show-edited");
