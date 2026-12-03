@@ -154,7 +154,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         if let Screen::Editor(editor) = &mut self.screen {
-            editor.doc.flush_pending();
+            editor.on_exit();
         }
     }
 }

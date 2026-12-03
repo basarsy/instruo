@@ -20,12 +20,14 @@ pub struct Details {
     prerequisites: String,
     /// One term per line.
     terms: String,
+    /// What [`Self::to_details`] gave when the window opened.
+    opened: (DocumentInfo, Vec<String>),
 }
 
 impl Details {
     pub fn new(doc: &Doc) -> Self {
         let info = &doc.edits.document;
-        Details {
+        let mut details = Details {
             title: doc.title().to_string(),
             doc_number: info.doc_number.clone(),
             revision: info.revision.clone(),
@@ -34,10 +36,25 @@ impl Details {
             scope: info.scope.clone(),
             prerequisites: info.prerequisites.clone(),
             terms: doc.edits.redaction.always_black_out.join("\n"),
+            opened: Default::default(),
+        };
+        details.opened = details.to_details(&doc.raw.title);
+        details
+    }
+
+    /// Saves what was typed, as Save does, if anything was changed since
+    /// the window opened. For when the app closes with the window open.
+    /// Nothing is written for a read-only Doc (`set_details` refuses).
+    pub fn save_if_changed(&self, doc: &mut Doc) {
+        let (info, terms) = self.to_details(&doc.raw.title);
+        if (&info, &terms) != (&self.opened.0, &self.opened.1) {
+            doc.set_details(info, terms);
         }
     }
 
-    /// Draws the window; returns false once it is closed (saved or not).
+    /// Draws the window; returns false once it is closed with Save or
+    /// Cancel. Escape and clicks outside do not close it: that would
+    /// discard what was typed.
     pub fn show(&mut self, ctx: &egui::Context, doc: &mut Doc) -> bool {
         let editable = doc.read_only.is_none();
         let modal = egui::Modal::new(egui::Id::unique("details")).show(ctx, |ui| {
@@ -67,7 +84,7 @@ impl Details {
                 false
             }
             Some(false) => false,
-            None => !modal.should_close(),
+            None => true,
         }
     }
 

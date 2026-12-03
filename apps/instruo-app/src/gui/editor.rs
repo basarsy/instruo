@@ -96,6 +96,15 @@ impl Editor {
         back
     }
 
+    /// Called when the window closes: keeps what was typed in the Details
+    /// window and the text box.
+    pub fn on_exit(&mut self) {
+        if let Some(details) = &self.details {
+            details.save_if_changed(&mut self.doc);
+        }
+        self.doc.flush_pending();
+    }
+
     fn editable(&self) -> bool {
         self.doc.read_only.is_none()
     }
