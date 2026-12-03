@@ -1,4 +1,4 @@
-//! Platform-independent core of sop-recorder: the session model, step
+//! Platform-independent core of Instruo: the session model, step
 //! normalization and template-based instruction text.
 
 pub mod model;

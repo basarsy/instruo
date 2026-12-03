@@ -1,13 +1,13 @@
-# End-to-end test of the capture path: runs `sop record`, drives a WinForms
+# End-to-end test of the capture path: runs `instruo record`, drives a WinForms
 # window with synthetic mouse clicks and typed text, then asserts on the recorded
 # session and the exports. Exits non-zero on any failure.
 #
-# Usage: powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/sop.exe [-Out <dir>]
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Exe target/debug/instruo.exe [-Out <dir>]
 # Moves the mouse and clicks: do not touch the mouse while it runs.
 # Needs an interactive desktop (works on GitHub-hosted windows runners).
 param(
     [Parameter(Mandatory)] [string]$Exe,
-    [string]$Out = (Join-Path $env:TEMP 'sop-e2e')
+    [string]$Out = (Join-Path $env:TEMP 'instruo-e2e')
 )
 $ErrorActionPreference = 'Stop'
 $Exe = (Resolve-Path $Exe).Path
@@ -75,11 +75,11 @@ $mailBox = [System.Drawing.Rectangle]::new($tl.X, $tl.Y, $sz.Width - 8, $sz.Heig
 # --- record ----------------------------------------------------------------
 # Per-click timings in recorder.log, for diagnosing slow clicks; set only
 # while starting the recorder so it does not leak into the caller's shell.
-$env:SOP_TRACE_TIMING = '1'
+$env:INSTRUO_TRACE_TIMING = '1'
 try {
 $proc = Start-Process -FilePath $Exe -PassThru -NoNewWindow -RedirectStandardError $log `
     -ArgumentList @('record', '--title', '"Submit a change request"', '--out', "`"$session`"", '--duration', '60')
-} finally { Remove-Item Env:SOP_TRACE_TIMING -ErrorAction SilentlyContinue }
+} finally { Remove-Item Env:INSTRUO_TRACE_TIMING -ErrorAction SilentlyContinue }
 $null = $proc.Handle   # keep a handle so ExitCode is available after exit
 # Clicks are only hooked once the recorder says it is ready.
 $ready = $false

@@ -440,6 +440,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "instruo-capture"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "instruo-core",
+ "windows",
+]
+
+[[package]]
+name = "instruo-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ctrlc",
+ "instruo-capture",
+ "instruo-core",
+ "instruo-export",
+]
+
+[[package]]
+name = "instruo-core"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "instruo-export"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "docx-rs",
+ "image",
+ "imageproc",
+ "instruo-core",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -945,49 +988,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "sop-capture"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "image",
- "sop-core",
- "windows",
-]
-
-[[package]]
-name = "sop-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "ctrlc",
- "sop-capture",
- "sop-core",
- "sop-export",
-]
-
-[[package]]
-name = "sop-core"
-version = "0.1.0"
-dependencies = [
- "jiff",
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "sop-export"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "docx-rs",
- "image",
- "imageproc",
- "sop-core",
-]
 
 [[package]]
 name = "strsim"

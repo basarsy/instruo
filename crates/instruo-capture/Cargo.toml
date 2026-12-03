@@ -1,5 +1,5 @@
 [package]
-name = "sop-capture"
+name = "instruo-capture"
 version = "0.1.0"
 edition.workspace = true
 repository.workspace = true
@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
-sop-core = { version = "0.1.0", path = "../sop-core" }
+instruo-core = { version = "0.1.0", path = "../instruo-core" }
 
 [target."cfg(windows)".dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }

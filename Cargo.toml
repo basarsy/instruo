@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/sop-core", "crates/sop-capture", "crates/sop-export", "apps/sop-cli"]
+members = ["crates/instruo-core", "crates/instruo-capture", "crates/instruo-export", "apps/instruo-cli"]
 
 [workspace.package]
 edition = "2024"
-repository = "https://github.com/basarsy/sop-recorder"
+repository = "https://github.com/basarsy/instruo"
 license = "MIT"
 
 [workspace.lints.rust]

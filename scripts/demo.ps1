@@ -5,12 +5,12 @@
 #   notepad     Windows Notepad, editing a scratch file (only when asked for)
 # Each scenario records its own session under -Out and exports it (DOCX + Markdown).
 #
-# Usage: powershell -ExecutionPolicy Bypass -File scripts/demo.ps1 -Exe target/release/sop.exe [-Out <dir>] [-Scenario web,calculator[,notepad]]
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/demo.ps1 -Exe target/release/instruo.exe [-Out <dir>] [-Scenario web,calculator[,notepad]]
 # Takes over the mouse and keyboard: do not touch them while it runs.
 # Keystrokes are only sent after checking that the target window is in front.
 param(
     [Parameter(Mandatory)] [string]$Exe,
-    [string]$Out = (Join-Path $env:TEMP 'sop-demo'),
+    [string]$Out = (Join-Path $env:TEMP 'instruo-demo'),
     # notepad is opt-in: Notepad restores the tabs of whoever runs it, and
     # those end up in the screenshots.
     [string[]]$Scenario = @('web', 'calculator')

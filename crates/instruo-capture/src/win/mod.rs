@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use image::RgbaImage;
-use sop_core::{
+use instruo_core::{
     Action, ControlKind, ElementInfo, Point, SESSION_FILE, Screenshot, Session, Step, WindowInfo,
     normalize::{NormalizeOptions, normalize},
 };
@@ -105,7 +105,7 @@ impl PendingField {
 }
 
 /// Per-phase timing of one click, reported as [`RecorderEvent::Trace`] when
-/// the `SOP_TRACE_TIMING` environment variable is set. Makes an
+/// the `INSTRUO_TRACE_TIMING` environment variable is set. Makes an
 /// intermittent slow click explain itself in a log.
 struct Timing {
     on: bool,
@@ -163,7 +163,7 @@ impl ShotWriter {
     fn start() -> Result<Self> {
         let (tx, rx) = mpsc::channel::<(RgbaImage, PathBuf)>();
         let handle = thread::Builder::new()
-            .name("sop-shot-writer".into())
+            .name("instruo-shot-writer".into())
             .spawn(move || {
                 rx.into_iter()
                     .filter_map(|(img, path)| {
@@ -214,7 +214,7 @@ struct Recorder<'a, F> {
     unsaved_clicks: u32,
     /// Keeps reading the pending field while this thread is busy.
     sampler: FieldSampler,
-    /// Report per-click timing (`SOP_TRACE_TIMING`).
+    /// Report per-click timing (`INSTRUO_TRACE_TIMING`).
     trace: bool,
 }
 
@@ -245,13 +245,13 @@ pub fn record(
         on_event,
         uia: uia::Uia::new()?,
         writer: ShotWriter::start()?,
-        session: Session::new(opts.title.clone(), sop_core::Timestamp::now()),
+        session: Session::new(opts.title.clone(), instruo_core::Timestamp::now()),
         started: Instant::now(),
         shot_seq: 0,
         pending: None,
         unsaved_clicks: 0,
         sampler: FieldSampler::start()?,
-        trace: std::env::var_os("SOP_TRACE_TIMING").is_some(),
+        trace: std::env::var_os("INSTRUO_TRACE_TIMING").is_some(),
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
@@ -259,7 +259,7 @@ pub fn record(
     // or delayed by it, and it does not eat into `--duration`.
     rec.warm_up();
     rec.started = Instant::now();
-    rec.session.started_at = sop_core::Timestamp::now();
+    rec.session.started_at = instruo_core::Timestamp::now();
 
     let (tx, rx) = mpsc::channel();
     let hook = InputHook::start(tx)?;
@@ -328,7 +328,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
 
     fn on_click(
         &mut self,
-        button: sop_core::MouseButton,
+        button: instruo_core::MouseButton,
         pt: Point,
         at: Instant,
         seq: u64,
@@ -543,7 +543,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
                 step.screenshot = None;
             }
         }
-        self.session.ended_at = Some(sop_core::Timestamp::now());
+        self.session.ended_at = Some(instruo_core::Timestamp::now());
         self.save_final()?;
         Ok(self.session)
     }
@@ -566,8 +566,8 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         let err = last.map_or_else(|| "unknown error".to_string(), |e| e.to_string());
         let target = dir.join(SESSION_FILE);
         let rescue = std::env::temp_dir()
-            .join("sop-recorder-rescue")
-            .join(sop_core::local_stamp_now());
+            .join("instruo-rescue")
+            .join(instruo_core::local_stamp_now());
         match fs::create_dir_all(&rescue).and_then(|()| self.session.save(&rescue)) {
             Ok(()) => bail!(
                 "could not save {} ({err}). The steps were saved to {} instead; \

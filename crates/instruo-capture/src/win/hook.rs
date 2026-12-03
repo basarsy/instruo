@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use sop_core::{MouseButton, Point};
+use instruo_core::{MouseButton, Point};
 use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
@@ -114,7 +114,7 @@ impl InputHook {
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(u32, bool)>>(1);
         let handle = thread::Builder::new()
-            .name("sop-input-hook".into())
+            .name("instruo-input-hook".into())
             .spawn(move || hook_thread(tx, ready_tx))
             .context("spawning hook thread")?;
 

@@ -1,7 +1,7 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds sop.exe and publishes a GitHub release
-# with it. The tag must match the sop-cli version in apps/sop-cli/Cargo.toml.
+# Pushing a tag such as v0.1.0 builds instruo.exe and publishes a GitHub release
+# with it. The tag must match the instruo-cli version in apps/instruo-cli/Cargo.toml.
 on:
   push:
     tags: ['v*']
@@ -26,19 +26,19 @@ jobs:
       - name: Check the tag matches the crate version
         shell: pwsh
         run: |
-          $version = (Select-String -Path apps/sop-cli/Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
+          $version = (Select-String -Path apps/instruo-cli/Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
           if ("v$version" -ne $env:GITHUB_REF_NAME) {
-            Write-Output "::error::Tag $env:GITHUB_REF_NAME does not match sop-cli version $version."
+            Write-Output "::error::Tag $env:GITHUB_REF_NAME does not match instruo-cli version $version."
             exit 1
           }
       - run: cargo test --workspace --locked
-      - run: cargo build --release -p sop-cli --locked
+      - run: cargo build --release -p instruo-cli --locked
       - name: Package
         shell: pwsh
         run: |
-          $name = "sop-$env:GITHUB_REF_NAME-windows-x64"
+          $name = "instruo-$env:GITHUB_REF_NAME-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/sop.exe, README.md, LICENSE $name
+          Copy-Item target/release/instruo.exe, README.md, LICENSE $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           # LF line ending: `sha256sum -c` reads a trailing CR as part of the file name.
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
@@ -48,5 +48,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $name = "sop-$env:GITHUB_REF_NAME-windows-x64"
+          $name = "instruo-$env:GITHUB_REF_NAME-windows-x64"
           gh release create $env:GITHUB_REF_NAME "$name.zip" "$name.zip.sha256" --title $env:GITHUB_REF_NAME --generate-notes --verify-tag

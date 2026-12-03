@@ -4,7 +4,7 @@ use std::{ffi::c_void, mem::size_of, path::Path};
 
 use anyhow::{Context, Result, bail};
 use image::RgbaImage;
-use sop_core::{Point, Rect, WindowInfo};
+use instruo_core::{Point, Rect, WindowInfo};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, POINT, RECT},

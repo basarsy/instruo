@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn session_round_trips_through_disk() {
-        let dir = std::env::temp_dir().join(format!("sop-core-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("instruo-core-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let s = sample_session();
         s.save(&dir).unwrap();
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn rejects_newer_format() {
-        let dir = std::env::temp_dir().join(format!("sop-core-newer-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("instruo-core-newer-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut s = sample_session();
         s.format_version = SESSION_FORMAT_VERSION + 1;

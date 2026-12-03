@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-pub use sop_core::{Session, Step};
+pub use instruo_core::{Session, Step};
 
 /// Default hotkey that stops a recording: Ctrl+Shift+F9.
 pub const STOP_HOTKEY_LABEL: &str = "Ctrl+Shift+F9";
@@ -47,7 +47,7 @@ pub enum RecorderEvent<'a> {
     },
     Step(&'a Step),
     Warning(String),
-    /// Per-click timing, only when `SOP_TRACE_TIMING` is set.
+    /// Per-click timing, only when `INSTRUO_TRACE_TIMING` is set.
     Trace(String),
 }
 
@@ -70,7 +70,7 @@ impl Ocr {
     pub fn read_file(
         &self,
         _path: &std::path::Path,
-    ) -> anyhow::Result<Vec<Vec<sop_core::redact::OcrWord>>> {
+    ) -> anyhow::Result<Vec<Vec<instruo_core::redact::OcrWord>>> {
         anyhow::bail!("on-device OCR is only available on Windows")
     }
 }

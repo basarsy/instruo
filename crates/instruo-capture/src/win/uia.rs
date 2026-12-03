@@ -2,7 +2,7 @@
 //! `CoInitializeEx(COINIT_MULTITHREADED)`.
 
 use anyhow::{Context, Result};
-use sop_core::{ControlKind, ElementInfo, Point, Rect};
+use instruo_core::{ControlKind, ElementInfo, Point, Rect};
 use windows::{
     Win32::{
         Foundation::POINT,

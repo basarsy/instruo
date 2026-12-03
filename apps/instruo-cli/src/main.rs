@@ -1,4 +1,4 @@
-//! `sop` – record a procedure once, export a work instruction.
+//! `instruo` – record a procedure once, export a work instruction.
 
 use std::{
     collections::BTreeMap,
@@ -12,17 +12,17 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use sop_capture::{Ocr, RecordOptions, RecorderEvent, STOP_HOTKEY_LABEL};
-use sop_core::{
+use instruo_capture::{Ocr, RecordOptions, RecorderEvent, STOP_HOTKEY_LABEL};
+use instruo_core::{
     Point, Rect, Session,
     redact::{self, Exclusions, Redacted, Redactor},
     text,
 };
-use sop_export::{ExportOptions, RenderOptions};
+use instruo_export::{ExportOptions, RenderOptions};
 
 #[derive(Parser)]
 #[command(
-    name = "sop",
+    name = "instruo",
     version,
     about = "Record a task once, get a step-by-step work instruction"
 )]
@@ -38,7 +38,7 @@ enum Command {
         /// Title of the procedure.
         #[arg(short, long, default_value = "Untitled procedure")]
         title: String,
-        /// Session directory [default: a new timestamped folder in %LOCALAPPDATA%\sop-recorder\sessions].
+        /// Session directory [default: a new timestamped folder in %LOCALAPPDATA%\instruo\sessions].
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// Stop after this many seconds.
@@ -172,8 +172,8 @@ fn mask_screenshot_text(
 }
 
 fn main() -> Result<()> {
-    // Before anything touches windows or monitors (see sop_capture docs).
-    if let Err(e) = sop_capture::enable_dpi_awareness() {
+    // Before anything touches windows or monitors (see instruo_capture docs).
+    if let Err(e) = instruo_capture::enable_dpi_awareness() {
         eprintln!("warning: {e:#}");
     }
 
@@ -212,9 +212,9 @@ fn main() -> Result<()> {
 fn default_session_dir() -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set; pass --out")?;
     // Local time keeps folder names meaningful to the user.
-    let stamp = sop_core::local_stamp_now();
+    let stamp = instruo_core::local_stamp_now();
     Ok(PathBuf::from(base)
-        .join("sop-recorder")
+        .join("instruo")
         .join("sessions")
         .join(stamp))
 }
@@ -243,7 +243,7 @@ fn record(
         max_clicks,
     };
     let mut n = 0usize;
-    let session = sop_capture::record(opts, stop, |ev| match ev {
+    let session = instruo_capture::record(opts, stop, |ev| match ev {
         RecorderEvent::Started { stop_hotkey } => {
             eprintln!("Recording to {}", session_dir.display());
             if stop_hotkey {
@@ -265,7 +265,10 @@ fn record(
     })?;
 
     eprintln!("\nSaved {} steps.", session.steps.len());
-    eprintln!("Export with:\n  sop export \"{}\"", session_dir.display());
+    eprintln!(
+        "Export with:\n  instruo export \"{}\"",
+        session_dir.display()
+    );
     Ok(())
 }
 
@@ -281,7 +284,7 @@ fn export(
     if session.steps.is_empty() {
         bail!("session has no steps");
     }
-    for path in sop_export::missing_screenshots(session_dir, &session) {
+    for path in instruo_export::missing_screenshots(session_dir, &session) {
         eprintln!(
             "warning: missing screenshot {}; that step is exported without an image",
             path.display()
@@ -293,11 +296,11 @@ fn export(
         _ => docx,
     };
     if let Some(path) = docx {
-        sop_export::write_docx(session_dir, &session, opts, &path)?;
+        instruo_export::write_docx(session_dir, &session, opts, &path)?;
         println!("{}", path.display());
     }
     if let Some(dir) = md {
-        sop_export::write_markdown(session_dir, &session, opts, &dir)?;
+        instruo_export::write_markdown(session_dir, &session, opts, &dir)?;
         println!("{}", dir.join("procedure.md").display());
     }
     Ok(())
