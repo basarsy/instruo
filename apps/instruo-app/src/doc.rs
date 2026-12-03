@@ -5,17 +5,23 @@
 
 use std::{
     collections::VecDeque,
+    fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use anyhow::Context;
 use instruo_core::{
     Rect, Session,
-    edits::{DocumentInfo, Edits, StepEntry, StepSource},
+    edits::{DocumentInfo, EDITS_FILE, Edits, StepEntry, StepSource},
 };
 
 /// Most undo steps kept; the oldest is dropped beyond this.
 const UNDO_LIMIT: usize = 200;
+
+/// The read-only reason when `edits.json` was changed outside this `Doc`.
+pub const CHANGED_ELSEWHERE: &str =
+    "This recording was changed in another window. Reopen it to continue.";
 
 /// One entry as the editor lists it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,23 +63,41 @@ pub fn edited_index(edits: &Edits, entry: usize) -> Option<usize> {
         .map(|_| steps[..entry].iter().filter(|e| e.is_shown()).count())
 }
 
+/// Size and modification time of a file, to notice changes made elsewhere.
+type FileStamp = (u64, Option<SystemTime>);
+
+/// The stamp of `edits.json` in `session_dir`; `None` when it is absent or
+/// not a regular file.
+fn stamp(session_dir: &Path) -> Option<FileStamp> {
+    fs::metadata(session_dir.join(EDITS_FILE))
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| (m.len(), m.modified().ok()))
+}
+
 pub struct Doc {
     pub session_dir: PathBuf,
     pub raw: Session,
     pub edits: Edits,
-    /// Why editing is disabled (`edits.json` couldn't be loaded or applied).
+    /// Why editing is disabled: `edits.json` couldn't be loaded or applied,
+    /// or it was changed elsewhere ([`CHANGED_ELSEWHERE`]).
     pub read_only: Option<String>,
     pub save_error: Option<String>,
     undo: VecDeque<Edits>,
     redo: Vec<Edits>,
     pending: Option<(usize, String)>,
     version: u64,
+    /// `edits.json` as this Doc last read or wrote it.
+    on_disk: Option<FileStamp>,
 }
 
 impl Doc {
     pub fn open(session_dir: &Path) -> anyhow::Result<Doc> {
         let raw = Session::load(session_dir)
             .with_context(|| format!("can't open the recording in {}", session_dir.display()))?;
+        // Before reading: a write in between then looks like a change made
+        // elsewhere, which is the safe side.
+        let on_disk = stamp(session_dir);
         let loaded = Edits::load(session_dir, &raw)
             .map_err(|e| e.to_string())
             .and_then(|e| e.validate(&raw).map(|()| e).map_err(|e| e.to_string()));
@@ -91,6 +115,7 @@ impl Doc {
             redo: Vec::new(),
             pending: None,
             version: 0,
+            on_disk,
         })
     }
 
@@ -177,9 +202,23 @@ impl Doc {
 
     fn save(&mut self) {
         match self.edits.save(&self.session_dir) {
-            Ok(()) => self.save_error = None,
+            Ok(()) => {
+                self.save_error = None;
+                self.on_disk = stamp(&self.session_dir);
+            }
             Err(e) => self.save_error = Some(format!("Changes can't be saved: {e}")),
         }
+    }
+
+    /// Whether `edits.json` changed (or appeared) since this Doc last read
+    /// or wrote it, e.g. in a second window on the same recording. Saving
+    /// then would overwrite that change, so the Doc turns read-only.
+    fn changed_elsewhere(&mut self) -> bool {
+        if stamp(&self.session_dir) == self.on_disk {
+            return false;
+        }
+        self.read_only = Some(CHANGED_ELSEWHERE.to_string());
+        true
     }
 
     /// Runs one change as a single undo step, after committing pending text.
@@ -197,7 +236,7 @@ impl Doc {
             return false;
         }
         let before = self.edits.clone();
-        if !f(&mut self.edits) {
+        if !f(&mut self.edits) || self.changed_elsewhere() {
             self.edits = before;
             return false;
         }
@@ -328,6 +367,7 @@ impl Doc {
             redo: Vec::new(),
             pending: None,
             version: self.version,
+            on_disk: self.on_disk,
         }
     }
 
@@ -376,6 +416,9 @@ impl Doc {
             return false;
         }
         self.commit_pending();
+        if self.undo.is_empty() || self.read_only.is_some() || self.changed_elsewhere() {
+            return false;
+        }
         let Some(prev) = self.undo.pop_back() else {
             return false;
         };
@@ -391,6 +434,9 @@ impl Doc {
             return false;
         }
         self.commit_pending();
+        if self.redo.is_empty() || self.read_only.is_some() || self.changed_elsewhere() {
+            return false;
+        }
         let Some(next) = self.redo.pop() else {
             return false;
         };
@@ -801,6 +847,51 @@ mod tests {
         assert_eq!(copy.edits, doc.edits);
         assert_eq!(copy.version(), doc.version());
         assert!(!copy.can_undo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_from_another_window_makes_this_one_read_only() {
+        let dir = temp_session("twowindows");
+        // No edits.json yet: B must notice that A created it.
+        let mut a = Doc::open(&dir).unwrap();
+        let mut b = Doc::open(&dir).unwrap();
+        assert!(a.delete(0));
+        assert!(!b.delete(1));
+        assert_eq!(b.read_only.as_deref(), Some(CHANGED_ELSEWHERE));
+        assert!(!b.edits.steps[1].deleted, "B kept a change it did not save");
+        assert!(!b.can_undo());
+        let on_disk = Edits::load(&dir, &a.raw).unwrap();
+        assert!(on_disk.steps[0].deleted && !on_disk.steps[1].deleted);
+
+        // edits.json exists: B must notice that A replaced it, also when
+        // typed text is committed and on undo.
+        let mut a = Doc::open(&dir).unwrap();
+        let mut b = Doc::open(&dir).unwrap();
+        assert!(a.set_text(1, Some("Open **Suppliers**".into())));
+        b.set_pending_text(2, "xy".into());
+        b.flush_pending();
+        assert_eq!(b.read_only.as_deref(), Some(CHANGED_ELSEWHERE));
+        assert!(!b.undo());
+        let on_disk = Edits::load(&dir, &a.raw).unwrap();
+        assert_eq!(on_disk, a.edits);
+        // A's own saves keep working.
+        assert!(a.restore(0));
+        assert!(a.read_only.is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn undo_after_another_window_changed_the_file_is_refused() {
+        let dir = temp_session("twowindows-undo");
+        let mut a = Doc::open(&dir).unwrap();
+        assert!(a.delete(0));
+        let mut b = Doc::open(&dir).unwrap();
+        assert!(b.delete(1));
+        assert!(!a.undo());
+        assert_eq!(a.read_only.as_deref(), Some(CHANGED_ELSEWHERE));
+        assert!(a.edits.steps[0].deleted, "A's state is unchanged");
+        assert_eq!(Edits::load(&dir, &b.raw).unwrap(), b.edits);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui, UiBuilder};
-use instruo_app::doc::{Doc, Row, edited_index};
+use instruo_app::doc::{CHANGED_ELSEWHERE, Doc, Row, edited_index};
 
 use super::{
     canvas::{Action, Canvas},
@@ -183,13 +183,15 @@ impl Editor {
                 });
             });
             if let Some(reason) = &self.doc.read_only {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
+                let text = if reason == CHANGED_ELSEWHERE {
+                    reason.clone()
+                } else {
                     format!(
                         "This recording's edits.json could not be read, so it is open \
                          read-only: {reason}"
-                    ),
-                );
+                    )
+                };
+                ui.colored_label(ui.visuals().warn_fg_color, text);
             }
             if let Some(error) = &self.doc.save_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);

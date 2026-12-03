@@ -13,7 +13,7 @@ use instruo_core::{
 };
 use instruo_export::{DocOverrides, RenderOptions, prepare_export, write_docx, write_markdown};
 
-use crate::doc::Doc;
+use crate::doc::{CHANGED_ELSEWHERE, Doc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -49,7 +49,12 @@ pub fn export_edited(
     // Like the CLI, which stops on an edits.json it can't read: a read-only
     // Doc holds the recording as recorded, without the user's boxes and
     // terms, so exporting it would black out less than they asked for.
+    // A Doc whose edits.json was changed in another window holds edits that
+    // are no longer on disk.
     if let Some(reason) = &doc.read_only {
+        if reason == CHANGED_ELSEWHERE {
+            anyhow::bail!("{reason}");
+        }
         anyhow::bail!(
             "This recording's edits.json could not be read, so it can't be exported: {reason}"
         );
