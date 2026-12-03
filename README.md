@@ -73,6 +73,10 @@ Open `instruo-app.exe` and pick a recording, or run
 exported. Click a step to change its sentence, delete it, add a step after
 it, or drag on its screenshot to black out an area.
 
+Until the next release, `instruo-app.exe` is built from source
+(`cargo build --release -p instruo-app`): the current release zip contains
+only `instruo.exe`.
+
 - Edits save automatically to `edits.json` in the recording's folder.
   There is no Save button. Undo and redo (Ctrl+Z, Ctrl+Y) cover every
   edit. The recording itself is never changed: **Reset to recording**
@@ -92,6 +96,8 @@ it, or drag on its screenshot to black out an area.
   background when the recording opens. Screenshots that have not been
   checked are only written if you tick "Export without scanning
   screenshots (I have checked them myself)".
+- `ocr.json` in the recording's folder stores the screen text read by OCR.
+  It is as sensitive as the screenshots in `shots/`.
 
 ## Commands
 
