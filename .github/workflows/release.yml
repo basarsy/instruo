@@ -40,7 +40,9 @@ jobs:
           New-Item -ItemType Directory $name | Out-Null
           Copy-Item target/release/sop.exe, README.md, LICENSE $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
-          (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          # LF line ending: `sha256sum -c` reads a trailing CR as part of the file name.
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/$name.zip.sha256", "$hash  $name.zip`n")
       - name: Publish the release
         shell: pwsh
         env:
