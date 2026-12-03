@@ -57,17 +57,12 @@ pub fn render_step(
 
     let screen = shot.screen_rect();
     apply_mask(&mut img, screen, mask);
-    let highlight = step.highlight().and_then(|h| {
-        let padded = Rect {
-            left: h.left - PAD,
-            top: h.top - PAD,
-            right: h.right + PAD,
-            bottom: h.bottom + PAD,
-        };
-        padded.intersect(&screen)
-    });
-
-    let crop = crop_rect(screen, step.window.bounds, highlight, opts.crop_to_window);
+    let (crop, highlight) = layout(
+        screen,
+        step.window.bounds,
+        step.highlight(),
+        opts.crop_to_window,
+    );
     let rel = crop.relative_to(shot.origin);
     let mut img = if crop == screen {
         img
@@ -82,7 +77,7 @@ pub fn render_step(
         .to_image()
     };
 
-    if let Some(h) = highlight.and_then(|h| h.intersect(&crop)) {
+    if let Some(h) = highlight {
         let h = h.relative_to(Point {
             x: crop.left,
             y: crop.top,
@@ -145,12 +140,37 @@ fn apply_mask(img: &mut RgbaImage, screen: Rect, mask: &StepMask) {
     }
 }
 
-/// Window bounds clipped to the screenshot, unless that would cut off the
-/// highlight (e.g. a popup menu drawn outside its owner window).
+/// Where to crop a screenshot and where to draw the highlight around the
+/// clicked `element`, in screen coordinates. The highlight's padding is
+/// clipped to the crop: it must never widen it, or an element that fills its
+/// window would pull in the whole desktop around it.
+fn layout(
+    screen: Rect,
+    window: Option<Rect>,
+    element: Option<Rect>,
+    crop_to_window: bool,
+) -> (Rect, Option<Rect>) {
+    let element = element.and_then(|e| e.intersect(&screen));
+    let crop = crop_rect(screen, window, element, crop_to_window);
+    let highlight = element.and_then(|e| {
+        Rect {
+            left: e.left - PAD,
+            top: e.top - PAD,
+            right: e.right + PAD,
+            bottom: e.bottom + PAD,
+        }
+        .intersect(&crop)
+    });
+    (crop, highlight)
+}
+
+/// Window bounds clipped to the screenshot, widened just enough to include
+/// an element drawn outside the window (e.g. a popup menu), so the rest of
+/// the desktop stays out of the document.
 fn crop_rect(
     screen: Rect,
     window: Option<Rect>,
-    highlight: Option<Rect>,
+    element: Option<Rect>,
     crop_to_window: bool,
 ) -> Rect {
     if !crop_to_window {
@@ -159,9 +179,14 @@ fn crop_rect(
     let Some(win) = window.and_then(|w| w.intersect(&screen)) else {
         return screen;
     };
-    match highlight {
-        Some(h) if h.intersect(&win) != Some(h) => screen,
-        _ => win,
+    match element.and_then(|e| e.intersect(&screen)) {
+        Some(e) => Rect {
+            left: win.left.min(e.left),
+            top: win.top.min(e.top),
+            right: win.right.max(e.right),
+            bottom: win.bottom.max(e.bottom),
+        },
+        None => win,
     }
 }
 
@@ -201,14 +226,74 @@ mod tests {
     }
 
     #[test]
-    fn keeps_full_screen_when_highlight_outside_window() {
+    fn widens_crop_just_enough_for_element_outside_window() {
         let h = Rect {
             left: 1000,
             top: 200,
             right: 1060,
             bottom: 230,
         };
-        assert_eq!(crop_rect(SCREEN, Some(WIN), Some(h), true), SCREEN);
+        assert_eq!(
+            crop_rect(SCREEN, Some(WIN), Some(h), true),
+            Rect {
+                left: 100,
+                top: 100,
+                right: 1060,
+                bottom: 700
+            }
+        );
+    }
+
+    /// Regression: Windows 11 Notepad's editor nearly fills its window. The
+    /// padded highlight used to stick out past the window, which made the
+    /// export keep the whole screen, desktop and other apps included.
+    #[test]
+    fn element_filling_window_still_crops_to_window() {
+        let win = Rect {
+            left: 265,
+            top: 110,
+            right: 1255,
+            bottom: 745,
+        };
+        let element = Rect {
+            left: 266,
+            top: 152,
+            right: 1254,
+            bottom: 624,
+        };
+        let (crop, highlight) = layout(SCREEN, Some(win), Some(element), true);
+        assert_eq!(crop, win);
+        // The padding is clipped to the crop, so the outline stays visible.
+        assert_eq!(
+            highlight,
+            Some(Rect {
+                left: 265,
+                top: 148,
+                right: 1255,
+                bottom: 628
+            })
+        );
+    }
+
+    #[test]
+    fn highlight_padding_is_kept_inside_window() {
+        let element = Rect {
+            left: 200,
+            top: 200,
+            right: 260,
+            bottom: 230,
+        };
+        let (crop, highlight) = layout(SCREEN, Some(WIN), Some(element), true);
+        assert_eq!(crop, WIN);
+        assert_eq!(
+            highlight,
+            Some(Rect {
+                left: 196,
+                top: 196,
+                right: 264,
+                bottom: 234
+            })
+        );
     }
 
     #[test]
