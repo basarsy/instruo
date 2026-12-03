@@ -147,17 +147,26 @@ mod tests {
     /// "@" is Ctrl+Alt+Q on Turkish Q: it must type "@", not quit (Ctrl+Q).
     #[test]
     fn ctrl_alt_q_types_at_and_is_no_longer_ctrl_q() {
+        let quits = |events: Vec<Event>| {
+            let raw = eframe::egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut input = eframe::egui::InputState::default().begin_pass(
+                raw,
+                false,
+                1.0,
+                eframe::egui::InputOptions::default(),
+            );
+            let quit = eframe::egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
+            input.consume_shortcut(&quit)
+        };
         let mut events = vec![key(Key::Q, true, CTRL_ALT), key(Key::Q, false, CTRL_ALT)];
+        // As egui-winit delivers it, the key matches egui's quit shortcut.
+        assert!(quits(events.clone()));
         restore(&mut events, ["@".to_string()]);
         assert_eq!(texts(&events), "@");
-        let mut input = eframe::egui::InputState::default();
-        let raw = eframe::egui::RawInput {
-            events,
-            ..Default::default()
-        };
-        input = input.begin_pass(raw, false, 1.0, eframe::egui::InputOptions::default());
-        let quit = eframe::egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
-        assert!(!input.consume_shortcut(&quit));
+        assert!(!quits(events));
     }
 
     /// Nothing was dropped (real AltGr, or any other layout such as US):

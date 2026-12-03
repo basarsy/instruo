@@ -27,9 +27,11 @@
 #>
 param(
     [Parameter(Mandatory)] [string]$Session,
-    [string]$Exe = (Join-Path $PSScriptRoot "..\target\release\instruo-app.exe")
+    [string]$Exe
 )
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults.
+if (-not $Exe) { $Exe = Join-Path $PSScriptRoot "..\target\release\instruo-app.exe" }
 
 Add-Type @"
 using System; using System.Runtime.InteropServices;
