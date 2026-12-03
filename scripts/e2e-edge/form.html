@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Edge e2e form</title>
+<style>
+  body { margin: 0; font: 16px "Segoe UI", sans-serif; background: #f5f7fa; }
+  main { margin: 40px auto; width: 480px; background: #fff; padding: 24px; border: 1px solid #ccd; }
+  label { display: block; margin-bottom: 6px; color: #555; }
+  input { font: inherit; width: 100%; box-sizing: border-box; padding: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <label for="name">Supplier name</label>
+  <input id="name" type="text" autocomplete="off">
+</main>
+<script>
+  // Reports the field's centre in physical screen pixels through the window
+  // title, so the e2e driver can click it without asking UI Automation
+  // anything first: any UI Automation query into the page would build
+  // Chromium's accessibility tree and hide the first-click problem under test.
+  // ?label=... names the window (several windows in one test);
+  // ?prefill=... starts the field with a value.
+  const params = new URLSearchParams(location.search);
+  const label = params.get('label') || 'Edge e2e form';
+  if (params.has('prefill')) document.getElementById('name').value = params.get('prefill');
+  function report() {
+    const r = document.getElementById('name').getBoundingClientRect();
+    const dpr = window.devicePixelRatio;
+    const border = (window.outerWidth - window.innerWidth) / 2;
+    const top = window.outerHeight - window.innerHeight - border;
+    const x = Math.round((window.screenX + border + r.left + r.width / 2) * dpr);
+    const y = Math.round((window.screenY + top + r.top + r.height / 2) * dpr);
+    document.title = label + ' @' + x + ',' + y;
+  }
+  window.addEventListener('load', () => setTimeout(report, 300));
+  window.addEventListener('resize', report);
+</script>
+</body>
+</html>

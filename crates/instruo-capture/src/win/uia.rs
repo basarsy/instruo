@@ -93,6 +93,28 @@ pub fn is_document(el: &IUIAutomationElement) -> bool {
     unsafe { el.CurrentControlType() }.is_ok_and(|id| id == UIA_DocumentControlTypeId)
 }
 
+/// Whether `el` is a pane or a document: what an app shows UI Automation in
+/// place of its content while its tree is still being built.
+pub fn is_container(el: &IUIAutomationElement) -> bool {
+    // SAFETY: getter on a valid element.
+    unsafe { el.CurrentControlType() }
+        .is_ok_and(|id| id == UIA_PaneControlTypeId || id == UIA_DocumentControlTypeId)
+}
+
+/// Screen bounds of `el`, if it has any.
+pub fn bounds(el: &IUIAutomationElement) -> Option<Rect> {
+    // SAFETY: getter on a valid element.
+    unsafe { el.CurrentBoundingRectangle() }
+        .ok()
+        .map(|r| Rect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        })
+        .filter(|r| !r.is_empty())
+}
+
 /// Current value of an editable, non-password field; `None` for anything
 /// else. Used to infer typed text without a keyboard hook.
 pub fn editable_value(el: &IUIAutomationElement) -> Option<String> {

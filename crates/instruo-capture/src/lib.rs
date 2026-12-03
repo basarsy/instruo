@@ -57,6 +57,7 @@ pub enum RecorderEvent<'a> {
 }
 
 mod filter;
+mod lookup;
 
 #[cfg(windows)]
 mod win;
