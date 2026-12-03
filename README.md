@@ -46,7 +46,8 @@ source (see [Building](#building)).
 
 ## Status
 
-Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
+Milestone 1: a Windows command-line recorder, a Word and Markdown exporter,
+and an editor (`instruo-app.exe`) to fix steps before exporting.
 
 ## Principles
 
@@ -65,6 +66,39 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
   effective date), Purpose/Scope/Prerequisites placeholders, the procedure,
   and a revision history.
 
+## The editor
+
+Open `instruo-app.exe` and pick a recording, or run
+`instruo edit <session>`. The left side lists the steps as they will be
+exported. Click a step to change its sentence, delete it, add a step after
+it, or drag on its screenshot to black out an area.
+
+Until the next release, `instruo-app.exe` is built from source
+(`cargo build --release -p instruo-app`): the current release zip contains
+only `instruo.exe`.
+
+- Edits save automatically to `edits.json` in the recording's folder.
+  There is no Save button. Undo and redo (Ctrl+Z, Ctrl+Y) cover every
+  edit. The recording itself is never changed: **Reset to recording**
+  (under **⋯**) discards all edits.
+- Deleted steps stay in the list as "Deleted · Restore".
+- Only boxes you drew can be removed (click one). Black-outs found
+  automatically (email addresses, card numbers, IBANs, text found by OCR)
+  cannot be removed in the editor. To stop blacking out one of your
+  "always black out" terms, remove it in **Details**.
+- **Details** holds the title, document number, revision, author,
+  Purpose, Scope and Prerequisites, plus **Always black out**: words or
+  numbers to hide everywhere, such as a customer name.
+- **Export** writes a Word document (`procedure.docx` by default) or a
+  Markdown folder (a new `procedure` folder inside the folder you pick),
+  through the same pipeline and redaction as
+  `instruo export`. The screenshots are checked for sensitive text in the
+  background when the recording opens. Screenshots that have not been
+  checked are only written if you tick "Export without scanning
+  screenshots (I have checked them myself)".
+- `ocr.json` in the recording's folder stores the screen text read by OCR.
+  It is as sensitive as the screenshots in `shots/`.
+
 ## Commands
 
 | Command | What it does |
@@ -72,10 +106,11 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
 | `instruo record [--title T] [--out DIR] [--duration SECS] [--max-clicks N]` | Record until Ctrl+Shift+F9, Ctrl+C, or a limit |
 | `instruo export <session> [--docx FILE] [--md DIR] [--doc-number] [--revision] [--author] [--full-screen] [--ignore-edits]` | Export (defaults to `<session>/procedure.docx`) |
 | `instruo show <session> [--ignore-edits]` | Print the steps (with edits applied) |
+| `instruo edit <session>` | Open a recording in the editor |
 
 ### Edited recordings
 
-An `edits.json` next to `session.json` (written by the upcoming editor) is
+An `edits.json` next to `session.json` (written by the [editor](#the-editor)) is
 applied by `export` and `show`: deleted, reworded and added steps,
 document details and extra black-out terms. The recording itself (`session.json`
 and the screenshots) is never changed. `--ignore-edits` exports the recording
@@ -232,8 +267,7 @@ powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\re
 
 ## Roadmap
 
-1. Desktop editor (Tauri): reorder, edit and re-crop steps, then export,
-   including manual redaction boxes.
+1. Editor: reorder and re-crop steps.
 2. Optional AI pass to polish wording and draft Purpose/Scope (local model
    or a configured endpoint).
 3. Voice narration with local Whisper.

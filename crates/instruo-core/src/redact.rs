@@ -20,6 +20,7 @@
 use std::{collections::HashMap, iter::once, ops::Range};
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     edits::{Edits, EditsError, StepSource, apply_edits},
@@ -255,7 +256,7 @@ fn touching(a: &Rect, b: &Rect) -> bool {
 
 /// A word found by OCR. `bounds` uses whatever coordinates the caller
 /// wants the resulting masks in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OcrWord {
     pub text: String,
     pub bounds: Rect,

@@ -4,6 +4,7 @@
 pub mod edits;
 pub mod model;
 pub mod normalize;
+pub mod ocr_cache;
 pub mod redact;
 pub mod text;
 

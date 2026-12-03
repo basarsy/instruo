@@ -68,10 +68,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # instruo-core / instruo-export must stay platform-independent; the Windows
-      # crates must at least compile (instruo-capture has a non-Windows stub).
+      # instruo-core, instruo-export and the instruo-app library must stay
+      # platform-independent; the Windows crates must at least compile
+      # (instruo-capture has a non-Windows stub).
       - run: cargo check --workspace --all-targets --locked
-      - run: cargo test -p instruo-core -p instruo-export --locked
+      - run: cargo test -p instruo-core -p instruo-export -p instruo-app --locked
 
   e2e:
     name: End-to-end capture (Windows)

@@ -35,6 +35,62 @@ impl Default for RenderOptions {
     }
 }
 
+/// A rendered step image plus where it came from on the screen.
+#[derive(Debug, Clone)]
+pub struct RenderedStep {
+    pub image: RgbaImage,
+    /// The crop rectangle in screen coordinates, before any downscale.
+    pub crop: Rect,
+}
+
+impl RenderedStep {
+    /// Image pixels per screen pixel, per axis. The x and y factors differ
+    /// marginally after a downscale rounds the height down, so each axis uses
+    /// its own for exactness.
+    fn scale(&self) -> (f32, f32) {
+        (
+            self.crop.width() as f32 / self.image.width() as f32,
+            self.crop.height() as f32 / self.image.height() as f32,
+        )
+    }
+
+    /// The screen pixel under image position `(x, y)`, rounded to the nearest.
+    pub fn image_to_screen(&self, x: f32, y: f32) -> Point {
+        let (sx, sy) = self.scale();
+        Point {
+            x: self.crop.left + (x * sx).round() as i32,
+            y: self.crop.top + (y * sy).round() as i32,
+        }
+    }
+
+    /// `r` (screen coordinates) as `[left, top, right, bottom]` in image pixels.
+    pub fn screen_rect_to_image(&self, r: Rect) -> [f32; 4] {
+        let (sx, sy) = self.scale();
+        [
+            (r.left - self.crop.left) as f32 / sx,
+            (r.top - self.crop.top) as f32 / sy,
+            (r.right - self.crop.left) as f32 / sx,
+            (r.bottom - self.crop.top) as f32 / sy,
+        ]
+    }
+}
+
+/// The screen-coordinate box for a drag from image point `a` to `b`, in any
+/// direction. Both points are clamped to the image. Returns `None` when the
+/// box is under 4x4 screen pixels, so a stray click does not add a redaction.
+pub fn box_from_drag(r: &RenderedStep, a: (f32, f32), b: (f32, f32)) -> Option<Rect> {
+    let (w, h) = (r.image.width() as f32, r.image.height() as f32);
+    let clamp = |p: (f32, f32)| r.image_to_screen(p.0.clamp(0.0, w), p.1.clamp(0.0, h));
+    let (a, b) = (clamp(a), clamp(b));
+    let rect = Rect {
+        left: a.x.min(b.x),
+        top: a.y.min(b.y),
+        right: a.x.max(b.x),
+        bottom: a.y.max(b.y),
+    };
+    (rect.width() >= 4 && rect.height() >= 4).then_some(rect)
+}
+
 /// Returns `None` if the step has no screenshot, or if its file is missing
 /// (see [`crate::missing_screenshots`]). `mask` is applied to the full
 /// screenshot first, so nothing it covers survives cropping or scaling.
@@ -44,6 +100,17 @@ pub fn render_step(
     mask: &StepMask,
     opts: RenderOptions,
 ) -> Result<Option<RgbaImage>> {
+    Ok(render_step_layout(session_dir, step, mask, opts)?.map(|r| r.image))
+}
+
+/// Like [`render_step`], also returning the crop so positions in the image
+/// can be mapped back to screen coordinates.
+pub fn render_step_layout(
+    session_dir: &Path,
+    step: &Step,
+    mask: &StepMask,
+    opts: RenderOptions,
+) -> Result<Option<RenderedStep>> {
     let Some(shot) = &step.screenshot else {
         return Ok(None);
     };
@@ -106,7 +173,7 @@ pub fn render_step(
             imageops::FilterType::Triangle,
         );
     }
-    Ok(Some(img))
+    Ok(Some(RenderedStep { image: img, crop }))
 }
 
 /// Blacks out `mask` in a screenshot whose top-left pixel is at `screen`'s
@@ -376,5 +443,133 @@ mod tests {
         };
         apply_mask(&mut img, SCREEN, &mask);
         assert!(img.pixels().all(|p| *p == REDACTION));
+    }
+
+    use instruo_core::{Action, MouseButton, Screenshot, WindowInfo};
+
+    /// A white screenshot of `w`x`h` on disk and a step with the window `WIN`
+    /// and a click inside it.
+    fn fixture(name: &str, w: u32, h: u32) -> (std::path::PathBuf, Step) {
+        let dir =
+            std::env::temp_dir().join(format!("instruo-render-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        RgbaImage::from_pixel(w, h, WHITE)
+            .save(dir.join("shot.png"))
+            .unwrap();
+        let step = Step {
+            at_ms: 0,
+            action: Action::Click {
+                button: MouseButton::Left,
+            },
+            point: Some(Point { x: 230, y: 215 }),
+            element: None,
+            window: WindowInfo {
+                bounds: Some(WIN),
+                ..WindowInfo::default()
+            },
+            screenshot: Some(Screenshot {
+                file: "shot.png".into(),
+                origin: Point { x: 0, y: 0 },
+                width: w,
+                height: h,
+            }),
+            text: None,
+            manual_redactions: Vec::new(),
+        };
+        (dir, step)
+    }
+
+    fn no_mask() -> StepMask {
+        StepMask {
+            blank: false,
+            rects: vec![],
+        }
+    }
+
+    #[test]
+    fn layout_crop_matches_window() {
+        let (dir, step) = fixture("crop", 1920, 1080);
+        let r = render_step_layout(&dir, &step, &no_mask(), RenderOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.crop, WIN);
+        assert_eq!(r.image.dimensions(), (800, 600));
+    }
+
+    #[test]
+    fn render_step_unchanged_by_refactor() {
+        let (dir, step) = fixture("same", 1920, 1080);
+        let mask = StepMask {
+            blank: false,
+            rects: vec![Rect {
+                left: 300,
+                top: 300,
+                right: 400,
+                bottom: 350,
+            }],
+        };
+        let opts = RenderOptions::default();
+        let a = render_step(&dir, &step, &mask, opts).unwrap().unwrap();
+        let b = render_step_layout(&dir, &step, &mask, opts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.as_raw(), b.image.as_raw());
+    }
+
+    #[test]
+    fn downscaled_mapping_round_trips() {
+        let (dir, step) = fixture("scale", 3200, 1800);
+        let opts = RenderOptions {
+            crop_to_window: false,
+            max_width: 1600,
+        };
+        let r = render_step_layout(&dir, &step, &no_mask(), opts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.image.width(), 1600);
+        assert_eq!(r.image_to_screen(800.0, 0.0).x, r.crop.left + 1600);
+        let back = r.screen_rect_to_image(Rect {
+            left: 1600,
+            top: 0,
+            right: 3200,
+            bottom: 1800,
+        });
+        assert_eq!(back, [800.0, 0.0, 1600.0, 900.0]);
+    }
+
+    #[test]
+    fn drag_outside_image_is_clamped() {
+        let (dir, step) = fixture("clamp", 1920, 1080);
+        let r = render_step_layout(&dir, &step, &no_mask(), RenderOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            box_from_drag(&r, (-50.0, -50.0), (99999.0, 99999.0)),
+            Some(r.crop)
+        );
+        // Any drag direction.
+        assert_eq!(
+            box_from_drag(&r, (99999.0, 99999.0), (-50.0, -50.0)),
+            Some(r.crop)
+        );
+    }
+
+    #[test]
+    fn tiny_drag_is_ignored() {
+        let (dir, step) = fixture("tiny", 1920, 1080);
+        let r = render_step_layout(&dir, &step, &no_mask(), RenderOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(box_from_drag(&r, (10.0, 10.0), (12.0, 12.0)), None);
+        assert!(box_from_drag(&r, (10.0, 10.0), (14.0, 14.0)).is_some());
+    }
+
+    #[test]
+    fn render_layout_missing_file_is_none() {
+        let (dir, step) = fixture("missing", 100, 100);
+        std::fs::remove_file(dir.join("shot.png")).unwrap();
+        let r = render_step_layout(&dir, &step, &no_mask(), RenderOptions::default()).unwrap();
+        assert!(r.is_none());
     }
 }

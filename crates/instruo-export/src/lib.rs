@@ -2,6 +2,7 @@
 
 pub mod docx;
 pub mod markdown;
+pub mod prepare;
 pub mod render;
 
 use std::{
@@ -12,6 +13,7 @@ use std::{
 pub use docx::write_docx;
 use instruo_core::Session;
 pub use markdown::write_markdown;
+pub use prepare::{DocOverrides, Prepared, prepare_export};
 pub use render::RenderOptions;
 
 /// Screenshots referenced by `session` that are not on disk, each listed

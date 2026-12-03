@@ -1,7 +1,7 @@
 //! `instruo` – record a procedure once, export a work instruction.
 
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -14,12 +14,13 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use instruo_capture::{Ocr, RecordOptions, RecorderEvent, STOP_HOTKEY_LABEL};
 use instruo_core::{
-    Point, Rect, Session,
+    Session,
     edits::{Edits, apply_edits},
+    ocr_cache::{OCR_CACHE_FILE, OcrCache},
     redact::{self, Exclusions, Redacted, Redactor},
     text,
 };
-use instruo_export::{ExportOptions, RenderOptions};
+use instruo_export::{DocOverrides, Prepared, RenderOptions, prepare_export};
 
 #[derive(Parser)]
 #[command(
@@ -81,6 +82,11 @@ enum Command {
         #[arg(long)]
         ignore_edits: bool,
     },
+    /// Open a recording in the editor (instruo-app.exe next to instruo.exe).
+    Edit {
+        /// Session directory (contains session.json).
+        session: PathBuf,
+    },
 }
 
 const EDITS_HINT: &str =
@@ -121,14 +127,17 @@ struct RedactArgs {
 }
 
 impl RedactArgs {
-    /// Redacts the recording with `edits` applied. Returns the redactor too,
-    /// so the document fields can go through it.
+    /// Fills the OCR cache for the screenshots of the edited session, then
+    /// builds the redacted session and export options through
+    /// `prepare_export`.
     fn apply(
         self,
         session_dir: &Path,
         raw: &Session,
         edits: &Edits,
-    ) -> Result<(Redacted, Redactor)> {
+        overrides: &DocOverrides,
+        render: RenderOptions,
+    ) -> Result<Prepared> {
         let redactor = if self.no_redact {
             Redactor::disabled()
         } else {
@@ -140,70 +149,86 @@ impl RedactArgs {
             titles: self.exclude_window,
             processes: self.exclude_process,
         };
-        let mut redacted =
-            redact::redact_edited(raw, edits, &redactor, &exclusions).context(EDITS_HINT)?;
-        if redacted.session().steps.is_empty() {
+        let edited = apply_edits(raw, edits).context(EDITS_HINT)?;
+        if edited.steps.is_empty() {
             bail!("session has no steps");
         }
-        if self.no_redact {
-            return Ok((redacted, redactor));
-        }
-        if self.no_ocr {
+        let scan = !self.no_redact && !self.no_ocr;
+        let mut cache = OcrCache::default();
+        let mut before = 0;
+        if scan {
+            cache = OcrCache::load(session_dir);
+            fill_ocr_cache(session_dir, &edited, &mut cache)?;
+            before = mask_count(
+                &redact::redact_edited(raw, edits, &redactor, &exclusions).context(EDITS_HINT)?,
+            );
+        } else if self.no_ocr && !self.no_redact {
             eprintln!(
                 "note: --no-ocr: other text visible in screenshots is not redacted; \
                  review the images before sharing."
             );
-            return Ok((redacted, redactor));
         }
-        // The edited session's files are exactly what the export renders.
-        let edited = redacted.session().clone();
-        mask_screenshot_text(session_dir, &edited, &redactor, &mut redacted)?;
-        Ok((redacted, redactor))
+        let prepared = prepare_export(
+            session_dir,
+            raw,
+            edits,
+            &redactor,
+            &exclusions,
+            &cache,
+            overrides,
+            render,
+        )
+        .context(EDITS_HINT)?;
+        if scan {
+            if !prepared.unscanned.is_empty() {
+                bail!(
+                    "internal error: screenshots left unscanned: {}",
+                    prepared.unscanned.join(", ")
+                );
+            }
+            let found = mask_count(&prepared.redacted).saturating_sub(before);
+            eprintln!("Blacked out {found} pieces of sensitive text in screenshots.");
+        }
+        Ok(prepared)
     }
 }
 
-/// Scans every screenshot with on-device OCR and blacks out sensitive
-/// text. Any OCR failure stops the export: an unscanned image must not be
-/// written as if it had been redacted.
-fn mask_screenshot_text(
-    session_dir: &Path,
-    session: &Session,
-    redactor: &Redactor,
-    redacted: &mut Redacted,
-) -> Result<()> {
+/// Rectangles to black out, summed over all steps.
+fn mask_count(redacted: &Redacted) -> usize {
+    (0..redacted.session().steps.len())
+        .filter_map(|i| redacted.mask(i))
+        .map(|m| m.rects.len())
+        .sum()
+}
+
+/// Scans the screenshots of `session` that have no valid cache entry with
+/// on-device OCR and saves the cache. Any OCR failure stops the export: an
+/// unscanned image must not be written as if it had been redacted. OCR is
+/// only started when something needs scanning.
+fn fill_ocr_cache(session_dir: &Path, session: &Session, cache: &mut OcrCache) -> Result<()> {
     const HINT: &str = "pass --no-ocr to export without scanning screenshots";
-    let shots: BTreeMap<&str, Point> = session
+    let files: Vec<String> = session
         .steps
         .iter()
         .filter_map(|s| s.screenshot.as_ref())
-        .map(|s| (s.file.as_str(), s.origin))
+        .map(|s| s.file.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
-    if shots.is_empty() {
+    let todo = cache.missing(session_dir, &files);
+    if todo.is_empty() {
         return Ok(());
     }
     let ocr = Ocr::new().context(HINT)?;
-    eprintln!("Scanning {} screenshots for sensitive text...", shots.len());
-    let mut found = 0;
-    for (file, origin) in shots {
-        let path = session_dir.join(file);
-        if !path.exists() {
-            continue; // exported without an image
-        }
-        let lines = ocr.read_file(&path).context(HINT)?;
-        let rects: Vec<Rect> = redactor
-            .sensitive_words(&lines)
-            .into_iter()
-            .map(|r| Rect {
-                left: r.left + origin.x,
-                top: r.top + origin.y,
-                right: r.right + origin.x,
-                bottom: r.bottom + origin.y,
-            })
-            .collect();
-        found += rects.len();
-        redacted.add_rects(file, &rects);
+    eprintln!("Scanning {} screenshots for sensitive text...", todo.len());
+    for file in &todo {
+        let lines = ocr.read_file(&session_dir.join(file)).context(HINT)?;
+        cache.insert(session_dir, file, lines)?;
     }
-    eprintln!("Blacked out {found} pieces of sensitive text in screenshots.");
+    // The cache is derived data: failing to save only means a re-scan later.
+    if let Err(e) = cache.save(session_dir) {
+        eprintln!("warning: could not save {OCR_CACHE_FILE}: {e}");
+    }
     Ok(())
 }
 
@@ -231,22 +256,22 @@ fn main() -> Result<()> {
             ignore_edits,
             redact,
         } => {
-            let opts = ExportOptions {
+            let overrides = DocOverrides {
                 doc_number,
                 revision,
                 author,
-                render: RenderOptions {
-                    crop_to_window: !full_screen,
-                    ..Default::default()
-                },
+            };
+            let render = RenderOptions {
+                crop_to_window: !full_screen,
                 ..Default::default()
             };
-            export(&session, docx, md, ignore_edits, redact, opts)
+            export(&session, docx, md, ignore_edits, redact, overrides, render)
         }
         Command::Show {
             session,
             ignore_edits,
         } => show(&session, ignore_edits),
+        Command::Edit { session } => edit(&session),
     }
 }
 
@@ -319,42 +344,52 @@ fn export(
     md: Option<PathBuf>,
     ignore_edits: bool,
     redact: RedactArgs,
-    mut opts: ExportOptions,
+    overrides: DocOverrides,
+    render: RenderOptions,
 ) -> Result<()> {
     let raw = Session::load(session_dir)
         .with_context(|| format!("loading session from {}", session_dir.display()))?;
     let edits = load_edits(session_dir, &raw, ignore_edits)?;
-    let (session, redactor) = redact.apply(session_dir, &raw, &edits)?;
+    let Prepared {
+        redacted: session,
+        options: opts,
+        ..
+    } = redact.apply(session_dir, &raw, &edits, &overrides, render)?;
     for path in instruo_export::missing_screenshots(session_dir, session.session()) {
         eprintln!(
             "warning: missing screenshot {}; that step is exported without an image",
             path.display()
         );
     }
-    // A flag overrides the file's value when given. The exporters do not
-    // redact these fields, so they all go through the redactor here.
-    let doc = &edits.document;
-    let pick =
-        |flag: &str, file: &str| redactor.redact_text(if flag.is_empty() { file } else { flag });
-    opts.doc_number = pick(&opts.doc_number, &doc.doc_number);
-    opts.revision = pick(&opts.revision, &doc.revision);
-    opts.author = pick(&opts.author, &doc.author);
-    opts.purpose = redactor.redact_text(&doc.purpose);
-    opts.scope = redactor.redact_text(&doc.scope);
-    opts.prerequisites = redactor.redact_text(&doc.prerequisites);
-    let opts = &opts;
     let docx = match (&docx, &md) {
         (None, None) => Some(session_dir.join("procedure.docx")),
         _ => docx,
     };
     if let Some(path) = docx {
-        instruo_export::write_docx(session_dir, &session, opts, &path)?;
+        instruo_export::write_docx(session_dir, &session, &opts, &path)?;
         println!("{}", path.display());
     }
     if let Some(dir) = md {
-        instruo_export::write_markdown(session_dir, &session, opts, &dir)?;
+        instruo_export::write_markdown(session_dir, &session, &opts, &dir)?;
         println!("{}", dir.join("procedure.md").display());
     }
+    Ok(())
+}
+
+/// Starts the editor on `session_dir` and returns without waiting for it.
+fn edit(session_dir: &Path) -> Result<()> {
+    Session::load(session_dir)
+        .with_context(|| format!("loading session from {}", session_dir.display()))?;
+    let app = std::env::current_exe()
+        .context("locating instruo.exe")?
+        .with_file_name("instruo-app.exe");
+    if !app.is_file() {
+        bail!("instruo-app.exe was not found next to instruo.exe");
+    }
+    std::process::Command::new(&app)
+        .arg(session_dir)
+        .spawn()
+        .with_context(|| format!("starting {}", app.display()))?;
     Ok(())
 }
 
