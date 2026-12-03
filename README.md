@@ -72,6 +72,7 @@ Milestone 1: a Windows command-line recorder plus a Word and Markdown exporter.
 | `instruo record [--title T] [--out DIR] [--duration SECS] [--max-clicks N]` | Record until Ctrl+Shift+F9, Ctrl+C, or a limit |
 | `instruo export <session> [--docx FILE] [--md DIR] [--doc-number] [--revision] [--author] [--full-screen] [--ignore-edits]` | Export (defaults to `<session>/procedure.docx`) |
 | `instruo show <session> [--ignore-edits]` | Print the steps (with edits applied) |
+| `instruo edit <session>` | Open a recording in the editor |
 
 ### Edited recordings
 

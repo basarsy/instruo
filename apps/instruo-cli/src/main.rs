@@ -82,6 +82,11 @@ enum Command {
         #[arg(long)]
         ignore_edits: bool,
     },
+    /// Open a recording in the editor (instruo-app.exe next to instruo.exe).
+    Edit {
+        /// Session directory (contains session.json).
+        session: PathBuf,
+    },
 }
 
 const EDITS_HINT: &str =
@@ -266,6 +271,7 @@ fn main() -> Result<()> {
             session,
             ignore_edits,
         } => show(&session, ignore_edits),
+        Command::Edit { session } => edit(&session),
     }
 }
 
@@ -367,6 +373,23 @@ fn export(
         instruo_export::write_markdown(session_dir, &session, &opts, &dir)?;
         println!("{}", dir.join("procedure.md").display());
     }
+    Ok(())
+}
+
+/// Starts the editor on `session_dir` and returns without waiting for it.
+fn edit(session_dir: &Path) -> Result<()> {
+    Session::load(session_dir)
+        .with_context(|| format!("loading session from {}", session_dir.display()))?;
+    let app = std::env::current_exe()
+        .context("locating instruo.exe")?
+        .with_file_name("instruo-app.exe");
+    if !app.is_file() {
+        bail!("instruo-app.exe was not found next to instruo.exe");
+    }
+    std::process::Command::new(&app)
+        .arg(session_dir)
+        .spawn()
+        .with_context(|| format!("starting {}", app.display()))?;
     Ok(())
 }
 

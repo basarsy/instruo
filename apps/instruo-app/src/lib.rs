@@ -2,3 +2,4 @@
 //! change goes through [`doc::Doc`].
 
 pub mod doc;
+pub mod recent;
