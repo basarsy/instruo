@@ -26,6 +26,17 @@ pub struct Row {
     pub deleted: bool,
 }
 
+/// The index in the edited session (`apply_edits`) of the step `entry`
+/// becomes, or `None` when it is not shown (deleted, or an added step
+/// without text) or out of range.
+pub fn edited_index(edits: &Edits, entry: usize) -> Option<usize> {
+    let steps = &edits.steps;
+    steps
+        .get(entry)
+        .filter(|e| e.is_shown())
+        .map(|_| steps[..entry].iter().filter(|e| e.is_shown()).count())
+}
+
 pub struct Doc {
     pub session_dir: PathBuf,
     pub raw: Session,
@@ -364,6 +375,31 @@ mod tests {
 
     fn numbers(doc: &Doc) -> Vec<Option<usize>> {
         doc.rows().iter().map(|r| r.number).collect()
+    }
+
+    #[test]
+    fn edited_index_counts_shown_entries() {
+        let dir = temp_session("edited");
+        let mut doc = Doc::open(&dir).unwrap();
+        assert_eq!(edited_index(&doc.edits, 0), Some(0));
+        assert!(doc.delete(0));
+        assert_eq!(doc.add_after(1, String::new(), None), Some(2));
+        assert_eq!(doc.add_after(2, "Press **Tab**.".into(), None), Some(3));
+        // Entries: deleted, recorded, blank added, added, recorded.
+        let edits = &doc.edits;
+        assert_eq!(edited_index(edits, 0), None);
+        assert_eq!(edited_index(edits, 1), Some(0));
+        assert_eq!(edited_index(edits, 2), None);
+        assert_eq!(edited_index(edits, 3), Some(1));
+        assert_eq!(edited_index(edits, 4), Some(2));
+        assert_eq!(edited_index(edits, 5), None);
+        let edited = instruo_core::edits::apply_edits(&doc.raw, edits).unwrap();
+        assert_eq!(
+            edited.steps.len() - 1,
+            2,
+            "the last shown entry is the last step"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
