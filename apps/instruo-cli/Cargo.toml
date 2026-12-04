@@ -1,6 +1,6 @@
 [package]
 name = "instruo-cli"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 repository.workspace = true
 license.workspace = true
@@ -13,9 +13,9 @@ workspace = true
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = "3.5.3"
-instruo-capture = { version = "0.2.0", path = "../../crates/instruo-capture" }
-instruo-core = { version = "0.2.0", path = "../../crates/instruo-core" }
-instruo-export = { version = "0.2.0", path = "../../crates/instruo-export" }
+instruo-capture = { version = "0.2.1", path = "../../crates/instruo-capture" }
+instruo-core = { version = "0.2.1", path = "../../crates/instruo-core" }
+instruo-export = { version = "0.2.1", path = "../../crates/instruo-export" }
 
 [[bin]]
 name = "instruo"

@@ -41,12 +41,12 @@ screenshot (see [Redaction](#redaction)).
 
 ## Install
 
-Download `instruo-v0.2.0-windows-x64.zip` (the version changes with each
+Download `instruo-v0.2.1-windows-x64.zip` (the version changes with each
 release) from [Releases](https://github.com/basarsy/instruo/releases),
 with its `.zip.sha256` checksum, and unzip it anywhere. It contains:
 
 ```
-instruo-v0.2.0-windows-x64\
+instruo-v0.2.1-windows-x64\
   instruo-app.exe     the app: double-click it
   README.md
   LICENSE
@@ -67,7 +67,7 @@ To build it from source instead, see [Building](#building).
 
 ## Status
 
-Version 0.2.0. The editor is complete: you can record, fix the steps and
+Version 0.2.1. The editor is complete: you can record, fix the steps and
 export, all from the app. The command line records and exports the
 same recordings.
 
