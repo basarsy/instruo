@@ -137,8 +137,8 @@ if (Test-Path $json) {
     # The click into the field is merged with the text typed into it, so the
     # step after the title-bar click is the typed text, named from that click.
     $fieldStep = $typing | Select-Object -Index 1
-    Check ($null -ne $fieldStep -and $fieldStep.element.name -eq 'Supplier name') `
-        "click into the page after a title-bar click names the field (got '$($fieldStep.element.name)')"
+    Check ($null -ne $fieldStep -and $fieldStep.element.name -eq 'Supplier name' -and $fieldStep.action.kind -eq 'enter_text') `
+        "click into the page after a title-bar click names the field and merges with the typed text (got $($fieldStep.action.kind) on '$($fieldStep.element.name)')"
     $typed = @($typing | Where-Object { $_.action.kind -eq 'enter_text' })
     Check ($typed.Count -ge 1 -and $typed[0].action.text -eq 'Northwind' -and $typed[0].element.name -eq 'Supplier name') `
         "typed text is kept on the field (got '$($typed[0].action.text)' on '$($typed[0].element.name)')"

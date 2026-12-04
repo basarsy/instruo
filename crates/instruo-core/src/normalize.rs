@@ -27,7 +27,7 @@ pub fn normalize(steps: Vec<Step>, opts: NormalizeOptions) -> (Vec<Step>, Vec<St
     let mut out: Vec<Step> = Vec::with_capacity(steps.len());
     let mut orphaned = Vec::new();
 
-    for step in steps {
+    for mut step in steps {
         if let Some(prev) = out.last_mut()
             && is_second_click(prev, &step, opts)
         {
@@ -45,11 +45,16 @@ pub fn normalize(steps: Vec<Step>, opts: NormalizeOptions) -> (Vec<Step>, Vec<St
         }
         // "Type … into the X field" already says where; the click step only
         // repeated it. The typed step keeps its own screenshot, which shows
-        // the field with the text in it.
+        // the field with the text in it, unless that screenshot (taken at the
+        // next click, e.g. on another monitor) misses the field.
         if let Some(click) = out.pop_if(|prev| is_click_before_typing(prev, &step))
             && let Some(shot) = click.screenshot
         {
-            orphaned.push(shot.file);
+            if shows_field(&step) {
+                orphaned.push(shot.file);
+            } else if let Some(missed) = step.screenshot.replace(shot) {
+                orphaned.push(missed.file);
+            }
         }
         out.push(step);
     }
@@ -76,6 +81,19 @@ fn is_click_before_typing(prev: &Step, next: &Step) -> bool {
         && prev.window == next.window
 }
 
+/// Whether the step's screenshot contains its element. A step without
+/// element bounds counts as shown: there is nothing to check against.
+fn shows_field(step: &Step) -> bool {
+    match (
+        &step.screenshot,
+        step.element.as_ref().and_then(|e| e.bounds),
+    ) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(shot), Some(b)) => shot.screen_rect().intersect(&b) == Some(b),
+    }
+}
+
 fn is_second_click(prev: &Step, next: &Step, opts: NormalizeOptions) -> bool {
     let (Action::Click { button: a }, Action::Click { button: b }) = (&prev.action, &next.action)
     else {
@@ -93,7 +111,9 @@ fn is_second_click(prev: &Step, next: &Step, opts: NormalizeOptions) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ControlKind, ElementInfo, MouseButton, Point, Screenshot, WindowInfo};
+    use crate::model::{
+        ControlKind, ElementInfo, MouseButton, Point, Rect, Screenshot, WindowInfo,
+    };
 
     fn click(at_ms: u64, x: i32, shot: &str) -> Step {
         Step {
@@ -184,6 +204,38 @@ mod tests {
         // The typed step's screenshot shows the field with the text in it.
         assert_eq!(steps[0].screenshot.as_ref().unwrap().file, "b");
         assert_eq!(orphaned, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn merged_step_keeps_the_click_screenshot_when_the_typed_one_misses_the_field() {
+        // Typed into a field, then clicked on another monitor: the typed
+        // step's screenshot (taken at that next click) does not show the field.
+        let bounds = Rect {
+            left: 10,
+            top: 10,
+            right: 50,
+            bottom: 30,
+        };
+        let shot = |file: &str, x: i32| Screenshot {
+            file: file.into(),
+            origin: Point { x, y: 0 },
+            width: 100,
+            height: 100,
+        };
+        let mut first = field(click(0, 10, "a"), "Part number");
+        first.screenshot = Some(shot("a", 0));
+        let mut text = typed(2000, "Part number", "b");
+        text.screenshot = Some(shot("b", 5000));
+        for s in [&mut first, &mut text] {
+            s.element.as_mut().unwrap().bounds = Some(bounds);
+        }
+        let mut next = click(2000, 5050, "b");
+        next.screenshot = Some(shot("b", 5000));
+        let (steps, orphaned) = normalize(vec![first, text, next], NormalizeOptions::default());
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].screenshot.as_ref().unwrap().file, "a");
+        // "b" still belongs to the next click.
+        assert!(orphaned.is_empty());
     }
 
     #[test]
