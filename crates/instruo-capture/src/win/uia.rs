@@ -82,6 +82,24 @@ pub fn describe(el: &IUIAutomationElement) -> ElementInfo {
             class_name,
             bounds,
             is_password,
+            // Read when the user moves on, not now (see `toggle_state`).
+            checked: None,
+        }
+    }
+}
+
+/// Whether a checkbox-like element is ticked; `None` when it has no toggle
+/// pattern, is in the mixed state, or the read fails.
+#[allow(non_upper_case_globals)] // Win32 constant names
+pub fn toggle_state(el: &IUIAutomationElement) -> Option<bool> {
+    // SAFETY: getters on a valid element / pattern.
+    unsafe {
+        let pattern: IUIAutomationTogglePattern =
+            el.GetCurrentPatternAs(UIA_TogglePatternId).ok()?;
+        match pattern.CurrentToggleState().ok()? {
+            ToggleState_On => Some(true),
+            ToggleState_Off => Some(false),
+            _ => None,
         }
     }
 }

@@ -123,7 +123,12 @@ pub fn instruction(step: &Step) -> Vec<Run> {
         }
         Some(ControlKind::RadioButton) if plain_click => ("Select the ".into(), Some("option")),
         Some(ControlKind::CheckBox) if plain_click => {
-            ("Tick or untick the ".into(), Some("checkbox"))
+            let lead = match step.element.as_ref().and_then(|e| e.checked) {
+                Some(true) => "Tick the ",
+                Some(false) => "Untick the ",
+                None => "Tick or untick the ",
+            };
+            (lead.into(), Some("checkbox"))
         }
         Some(ControlKind::ComboBox) if plain_click => ("Open the ".into(), Some("drop-down")),
         Some(ControlKind::Edit | ControlKind::Document) => {
@@ -308,6 +313,36 @@ mod tests {
         assert_eq!(
             instruction_markdown(&step(LEFT, "Details", Some(ControlKind::TabItem))),
             "Open the **Details** tab."
+        );
+    }
+
+    fn checkbox(checked: Option<bool>) -> Step {
+        let mut s = step(LEFT, "Approved", Some(ControlKind::CheckBox));
+        s.element.as_mut().unwrap().checked = checked;
+        s
+    }
+
+    #[test]
+    fn ticked_checkbox_says_tick() {
+        assert_eq!(
+            instruction_markdown(&checkbox(Some(true))),
+            "Tick the **Approved** checkbox."
+        );
+    }
+
+    #[test]
+    fn unticked_checkbox_says_untick() {
+        assert_eq!(
+            instruction_markdown(&checkbox(Some(false))),
+            "Untick the **Approved** checkbox."
+        );
+    }
+
+    #[test]
+    fn checkbox_with_unknown_state_says_tick_or_untick() {
+        assert_eq!(
+            instruction_markdown(&checkbox(None)),
+            "Tick or untick the **Approved** checkbox."
         );
     }
 

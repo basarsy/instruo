@@ -127,8 +127,8 @@ if (Test-Path $json) {
     # the machine while the test runs); the sequence inside it must be exact.
     $steps = @($s.steps | Where-Object { $_.window.title -eq $appTitle })
     if ($steps.Count -ne $s.steps.Count) { Write-Output "  note ignored $($s.steps.Count - $steps.Count) step(s) outside the test window" }
+    # The click into Part number is merged with the text typed into it.
     $expected = @(
-        @('click',        'Part number'),
         @('enter_text',   'Part number'),
         @('click',        'Save'),
         @('click',        'Password'),
@@ -141,8 +141,9 @@ if (Test-Path $json) {
         $st = $steps[$i]; $kind, $name = $expected[$i]
         Check ($st.action.kind -eq $kind -and $st.element.name -eq $name) "step $($i + 1) is $kind on '$name' (got $($st.action.kind) on '$($st.element.name)')"
     }
-    if ($steps.Count -ge 2) { Check ($steps[1].action.text -eq 'PN-1234') 'typed text survives a click that clears the field' }
-    if ($steps.Count -ge 7) { Check ($steps[6].action.button -eq 'right') 'last step is a right-click' }
+    if ($steps.Count -ge 1) { Check ($steps[0].action.text -eq 'PN-1234') 'typed text survives a click that clears the field' }
+    if ($steps.Count -ge 5) { Check ($steps[4].element.checked -eq $true) "the checkbox click records that it ended up ticked (got '$($steps[4].element.checked)')" }
+    if ($steps.Count -ge 6) { Check ($steps[5].action.button -eq 'right') 'last step is a right-click' }
     $missing = @($s.steps | Where-Object { $_.screenshot -and -not (Test-Path (Join-Path $session $_.screenshot.file)) })
     Check ($missing.Count -eq 0) 'every referenced screenshot exists'
 

@@ -1,6 +1,6 @@
 //! Post-processing that turns a raw event stream into readable steps.
 
-use crate::model::{Action, Step};
+use crate::model::{Action, MouseButton, Step};
 
 #[derive(Debug, Clone, Copy)]
 pub struct NormalizeOptions {
@@ -19,14 +19,15 @@ impl Default for NormalizeOptions {
     }
 }
 
-/// Collapses click pairs into double-clicks. Returns the normalized steps
+/// Collapses click pairs into double-clicks, and a click into a field into
+/// the text then typed into it. Returns the normalized steps
 /// plus the screenshot files that are no longer referenced, so the caller
 /// can delete them.
 pub fn normalize(steps: Vec<Step>, opts: NormalizeOptions) -> (Vec<Step>, Vec<String>) {
     let mut out: Vec<Step> = Vec::with_capacity(steps.len());
     let mut orphaned = Vec::new();
 
-    for step in steps {
+    for mut step in steps {
         if let Some(prev) = out.last_mut()
             && is_second_click(prev, &step, opts)
         {
@@ -42,6 +43,19 @@ pub fn normalize(steps: Vec<Step>, opts: NormalizeOptions) -> (Vec<Step>, Vec<St
             }
             continue;
         }
+        // "Type … into the X field" already says where; the click step only
+        // repeated it. The typed step keeps its own screenshot, which shows
+        // the field with the text in it, unless that screenshot (taken at the
+        // next click, e.g. on another monitor) misses the field.
+        if let Some(click) = out.pop_if(|prev| is_click_before_typing(prev, &step))
+            && let Some(shot) = click.screenshot
+        {
+            if shows_field(&step) {
+                orphaned.push(shot.file);
+            } else if let Some(missed) = step.screenshot.replace(shot) {
+                orphaned.push(missed.file);
+            }
+        }
         out.push(step);
     }
     // A file may still be used by another step (EnterText shares the
@@ -51,6 +65,33 @@ pub fn normalize(steps: Vec<Step>, opts: NormalizeOptions) -> (Vec<Step>, Vec<St
             .any(|s| s.screenshot.as_ref().is_some_and(|x| &x.file == f))
     });
     (out, orphaned)
+}
+
+/// A plain left click into a field directly followed by the text typed into
+/// that same field.
+fn is_click_before_typing(prev: &Step, next: &Step) -> bool {
+    matches!(
+        prev.action,
+        Action::Click {
+            button: MouseButton::Left
+        }
+    ) && matches!(next.action, Action::EnterText { .. })
+        && prev.element.is_some()
+        && prev.element == next.element
+        && prev.window == next.window
+}
+
+/// Whether the step's screenshot contains its element. A step without
+/// element bounds counts as shown: there is nothing to check against.
+fn shows_field(step: &Step) -> bool {
+    match (
+        &step.screenshot,
+        step.element.as_ref().and_then(|e| e.bounds),
+    ) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(shot), Some(b)) => shot.screen_rect().intersect(&b) == Some(b),
+    }
 }
 
 fn is_second_click(prev: &Step, next: &Step, opts: NormalizeOptions) -> bool {
@@ -70,7 +111,9 @@ fn is_second_click(prev: &Step, next: &Step, opts: NormalizeOptions) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{MouseButton, Point, Screenshot, WindowInfo};
+    use crate::model::{
+        ControlKind, ElementInfo, MouseButton, Point, Rect, Screenshot, WindowInfo,
+    };
 
     fn click(at_ms: u64, x: i32, shot: &str) -> Step {
         Step {
@@ -128,6 +171,117 @@ mod tests {
         );
         assert_eq!(steps.len(), 2);
         assert!(matches!(steps[1].action, Action::Click { .. }));
+    }
+
+    fn field(mut step: Step, name: &str) -> Step {
+        step.element = Some(ElementInfo {
+            name: name.into(),
+            control: Some(ControlKind::Edit),
+            ..Default::default()
+        });
+        step
+    }
+
+    fn typed(at_ms: u64, name: &str, shot: &str) -> Step {
+        let mut s = field(click(at_ms, 10, shot), name);
+        s.action = Action::EnterText { text: "x".into() };
+        s.point = None;
+        s
+    }
+
+    #[test]
+    fn click_into_field_merges_with_the_text_typed_into_it() {
+        let (steps, orphaned) = normalize(
+            vec![
+                field(click(0, 10, "a"), "Part number"),
+                typed(2000, "Part number", "b"),
+                click(2000, 300, "b"),
+            ],
+            NormalizeOptions::default(),
+        );
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].action, Action::EnterText { text: "x".into() });
+        // The typed step's screenshot shows the field with the text in it.
+        assert_eq!(steps[0].screenshot.as_ref().unwrap().file, "b");
+        assert_eq!(orphaned, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn merged_step_keeps_the_click_screenshot_when_the_typed_one_misses_the_field() {
+        // Typed into a field, then clicked on another monitor: the typed
+        // step's screenshot (taken at that next click) does not show the field.
+        let bounds = Rect {
+            left: 10,
+            top: 10,
+            right: 50,
+            bottom: 30,
+        };
+        let shot = |file: &str, x: i32| Screenshot {
+            file: file.into(),
+            origin: Point { x, y: 0 },
+            width: 100,
+            height: 100,
+        };
+        let mut first = field(click(0, 10, "a"), "Part number");
+        first.screenshot = Some(shot("a", 0));
+        let mut text = typed(2000, "Part number", "b");
+        text.screenshot = Some(shot("b", 5000));
+        for s in [&mut first, &mut text] {
+            s.element.as_mut().unwrap().bounds = Some(bounds);
+        }
+        let mut next = click(2000, 5050, "b");
+        next.screenshot = Some(shot("b", 5000));
+        let (steps, orphaned) = normalize(vec![first, text, next], NormalizeOptions::default());
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].screenshot.as_ref().unwrap().file, "a");
+        // "b" still belongs to the next click.
+        assert!(orphaned.is_empty());
+    }
+
+    #[test]
+    fn click_stays_when_the_text_was_typed_into_another_field() {
+        let (steps, _) = normalize(
+            vec![
+                field(click(0, 10, "a"), "Part number"),
+                typed(2000, "Comment", "b"),
+            ],
+            NormalizeOptions::default(),
+        );
+        assert_eq!(steps.len(), 2);
+    }
+
+    #[test]
+    fn only_a_plain_left_click_merges_with_typed_text() {
+        for action in [
+            Action::Click {
+                button: MouseButton::Right,
+            },
+            Action::DoubleClick {
+                button: MouseButton::Left,
+            },
+        ] {
+            let mut first = field(click(0, 10, "a"), "Part number");
+            first.action = action;
+            let (steps, _) = normalize(
+                vec![first, typed(2000, "Part number", "b")],
+                NormalizeOptions::default(),
+            );
+            assert_eq!(steps.len(), 2);
+        }
+    }
+
+    #[test]
+    fn double_click_into_field_then_typing_stays_two_steps() {
+        let (steps, _) = normalize(
+            vec![
+                field(click(0, 10, "a"), "Part number"),
+                field(click(150, 10, "b"), "Part number"),
+                typed(2000, "Part number", "c"),
+            ],
+            NormalizeOptions::default(),
+        );
+        assert_eq!(steps.len(), 2);
+        assert!(matches!(steps[0].action, Action::DoubleClick { .. }));
     }
 
     #[test]
