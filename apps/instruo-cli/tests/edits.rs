@@ -40,6 +40,7 @@ impl Fixture {
                     class_name: String::new(),
                     bounds: None,
                     is_password: false,
+                    checked: None,
                 }),
                 window: WindowInfo {
                     title: "App".to_string(),

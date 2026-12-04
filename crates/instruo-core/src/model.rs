@@ -134,6 +134,11 @@ pub struct ElementInfo {
     pub bounds: Option<Rect>,
     #[serde(default)]
     pub is_password: bool,
+    /// For a clicked checkbox: whether it was ticked when the user moved on
+    /// (read at the next click, or when recording stopped). `None` when
+    /// unknown, including recordings made before this was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

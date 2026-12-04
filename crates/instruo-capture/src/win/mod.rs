@@ -221,6 +221,10 @@ struct Recorder<'a, F> {
     /// its UI Automation tree once per content window (see `crate::lookup`),
     /// so the retry runs at most once per window.
     settled_windows: HashSet<isize>,
+    /// The checkbox clicked last and the index of its step. Its state is read
+    /// when the user moves on, like a field's typed text: the click itself is
+    /// handled by the app in parallel, so a read right away can come too early.
+    pending_checkbox: Option<(IUIAutomationElement, usize)>,
 }
 
 pub fn record(
@@ -258,6 +262,7 @@ pub fn record(
         sampler: FieldSampler::start()?,
         trace: std::env::var_os("INSTRUO_TRACE_TIMING").is_some(),
         settled_windows: HashSet::new(),
+        pending_checkbox: None,
     };
     let ignored = screen::own_console_windows();
     let own_pid = std::process::id();
@@ -408,6 +413,9 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         let first_read = element.as_ref().and_then(uia::editable_value);
         let read_was_late = at.elapsed().saturating_sub(settle_wait) > LATE_READ;
         timing.mark("value");
+        // Before this click can act on it (it may hit the same checkbox).
+        self.settle_checkbox();
+        timing.mark("checkbox");
 
         // Settle the previous field, then hand the new one to the sampler
         // right away: the rest of this click can take over a second (first
@@ -476,6 +484,12 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             self.sampler.clear();
         }
 
+        let checkbox = element
+            .as_ref()
+            .filter(|_| {
+                info.as_ref().and_then(|i| i.control.as_ref()) == Some(&ControlKind::CheckBox)
+            })
+            .cloned();
         self.push(Step {
             at_ms,
             action: Action::Click { button },
@@ -486,6 +500,7 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
             text: None,
             manual_redactions: Vec::new(),
         });
+        self.pending_checkbox = checkbox.map(|el| (el, self.session.steps.len() - 1));
         // Persist after every click so a crash or kill loses at most one step.
         // A failed save (disk full, antivirus lock) must not end the
         // recording: the steps are still in memory, and `finish` retries and
@@ -539,12 +554,27 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         }
     }
 
+    /// Records whether the checkbox clicked last ended up ticked.
+    fn settle_checkbox(&mut self) {
+        if let Some((el, i)) = self.pending_checkbox.take()
+            && let Some(state) = uia::toggle_state(&el)
+            && let Some(info) = self
+                .session
+                .steps
+                .get_mut(i)
+                .and_then(|s| s.element.as_mut())
+        {
+            info.checked = Some(state);
+        }
+    }
+
     fn push(&mut self, step: Step) {
         (self.on_event)(RecorderEvent::Step(&step));
         self.session.steps.push(step);
     }
 
     fn finish(mut self) -> Result<Session> {
+        self.settle_checkbox();
         // Text typed into the last field before stopping. No click is in
         // flight now, so a fresh read is safe; the sampler's latest value
         // stands in if that read fails.

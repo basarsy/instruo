@@ -297,10 +297,15 @@ Capture pipeline, per click:
    Automation connects to it), the user may already have typed, so any
    non-empty value is reported as typed text. Set `INSTRUO_TRACE_TIMING=1` to
    print how long each phase of each click took.
-4. A **writer thread** encodes and saves the PNGs, so encoding never delays
+4. **Checkboxes.** Whether a clicked checkbox is ticked is read when the user
+   moves on (at the next click, or on stop), because the app handles the
+   click in parallel. The step then says "Tick" or "Untick"; if the state
+   can't be read, or the box is in the mixed state, it says "Tick or untick".
+5. A **writer thread** encodes and saves the PNGs, so encoding never delays
    the next click.
-5. On stop, click pairs within the system double-click time are merged, and
-   unused screenshots are deleted.
+6. On stop, click pairs within the system double-click time are merged, a
+   click into a field followed by the text typed into it becomes one "Type …"
+   step, and unused screenshots are deleted.
 
 The process is per-monitor-v2 DPI aware, so hook coordinates, UI Automation
 rectangles and screenshots share one physical pixel space. The app draws
@@ -371,15 +376,17 @@ powershell -ExecutionPolicy Bypass -Command "& .\scripts\demo.ps1 -Exe target\re
 - WinUI 3 apps (for example Windows 11 Notepad) can report the wrong
   control for menu clicks, and menus opened from them show as a
   location-only step.
-- Ticking a checkbox is written as "Tick or untick"; the resulting state is
-  not read.
+- A checkbox whose state can't be read through UI Automation, or that is in
+  the mixed state, is written as "Tick or untick".
 - Apps without UI Automation support (Citrix/RDP sessions, some legacy or
   custom-drawn UIs) produce location-only steps.
 - Screenshot redaction depends on OCR, which can miss small or unusual
   text; review images before sharing a document.
-- The step count shown while recording (on the bar, and by
-  `instruo record`) counts every click. Double-clicks are merged when the
-  recording is saved, so the editor can show fewer steps.
+- The steps shown while recording (the count on the bar, and the list
+  printed by `instruo record`) are every click as it happens. When the
+  recording is saved, double-clicks are merged, a click into a field is
+  merged with the text typed into it, and checkboxes get "Tick" or "Untick".
+  The editor can therefore show fewer steps, worded more precisely.
 - Another app can already be using Ctrl+Shift+F9. The bar then says so;
   stop with the **Stop** button instead.
 - The software renderer used on machines without a usable GPU (WARP) has
