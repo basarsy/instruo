@@ -101,9 +101,9 @@ fn load_edits(session_dir: &Path, session: &Session, ignore: bool) -> Result<Edi
     Edits::load(session_dir, session).context(EDITS_HINT)
 }
 
-/// Redaction is on by default: email addresses, payment card numbers and
-/// IBANs are replaced in the text and blacked out in screenshots, which are
-/// scanned with on-device OCR.
+/// Redaction is on by default: email addresses, payment card numbers, IBANs
+/// and VAT numbers are replaced in the text and blacked out in screenshots,
+/// which are scanned with on-device OCR.
 #[derive(clap::Args)]
 struct RedactArgs {
     /// Turn off pattern redaction (window exclusions still apply).

@@ -118,7 +118,8 @@ pub struct Redactor {
 }
 
 impl Redactor {
-    /// Built-in patterns (email addresses, payment card numbers, IBANs) plus
+    /// Built-in patterns (email addresses, payment card numbers, IBANs, VAT
+    /// numbers) plus
     /// the user's own regular expressions.
     pub fn new(custom: &[String]) -> Result<Self, regex::Error> {
         let mut patterns = vec![
@@ -126,6 +127,7 @@ impl Redactor {
             // 13-19 digits, optionally grouped with spaces or dashes.
             Pattern::validated(r"\b\d(?:[ -]?\d){12,18}\b", luhn_ok)?,
             Pattern::validated(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b", iban_ok)?,
+            Pattern::plain(&vat_pattern())?,
         ];
         for c in custom {
             patterns.push(Pattern::plain(c)?);
@@ -569,6 +571,67 @@ fn follow_window(field: Rect, from: &WindowInfo, to: &WindowInfo) -> Rect {
     }
 }
 
+/// VAT identification numbers: the EU formats (as listed by the EU's VIES
+/// service), plus the United Kingdom, Norway and Switzerland. Each country
+/// has its exact length, so capitalised words ("DESCRIPTION") and other
+/// numbers stay readable. The country code must be in capitals, as VAT
+/// numbers are printed, so "Order No 123456789" or a "de" before a number
+/// is left alone. Spaces or dots may group the digits, and one
+/// space or dash may follow the country code. There is no checksum: the
+/// rules differ per country, and a masked lookalike is harmless.
+fn vat_pattern() -> String {
+    // `n` digits, optionally grouped with spaces or dots.
+    fn d(n: usize) -> String {
+        format!(r"\d(?:[ .]?\d){{{}}}", n - 1)
+    }
+    fn d_range(min: usize, max: usize) -> String {
+        format!(r"\d(?:[ .]?\d){{{},{}}}", min - 1, max - 1)
+    }
+    let s = "[ .]?";
+    let countries = [
+        ("AT", format!("U{s}{}", d(8))),
+        ("BE", format!("[01]{s}{}", d(9))),
+        ("BG", d_range(9, 10)),
+        ("CY", format!("{}{s}[A-Z]", d(8))),
+        ("CZ", d_range(8, 10)),
+        ("DE", d(9)),
+        ("DK", d(8)),
+        ("EE", d(9)),
+        ("EL", d(9)),
+        ("ES", format!("[A-Z0-9]{s}{}{s}[A-Z0-9]", d(7))),
+        ("FI", d(8)),
+        ("FR", format!("[A-HJ-NP-Z0-9]{{2}}{s}{}", d(9))),
+        ("HR", d(11)),
+        ("HU", d(8)),
+        (
+            "IE",
+            format!(r"(?:{}[A-W][A-I]?|\d[A-Z+*]\d{{5}}[A-W])", d(7)),
+        ),
+        ("IT", d(11)),
+        ("LT", format!("(?:{}|{})", d(12), d(9))),
+        ("LU", d(8)),
+        ("LV", d(11)),
+        ("MT", d(8)),
+        ("NL", format!("{}{s}B{s}{}", d(9), d(2))),
+        ("PL", d(10)),
+        ("PT", d(9)),
+        ("RO", d_range(2, 10)),
+        ("SE", d(12)),
+        ("SI", d(8)),
+        ("SK", d(10)),
+        ("XI", format!("(?:{}|{})", d(12), d(9))),
+        ("GB", format!("(?:{}|{})", d(12), d(9))),
+        // "MVA" is part of the format, and keeps "ORDER NO 123456789" readable.
+        ("NO", format!("{}{s}MVA", d(9))),
+        ("CH", format!("E[ -]?{}(?: ?(?:MWST|TVA|IVA))?", d(9))),
+    ];
+    let alts: Vec<String> = countries
+        .iter()
+        .map(|(cc, body)| format!("{cc}[ -]?{body}"))
+        .collect();
+    format!(r"\b(?:{})\b", alts.join("|"))
+}
+
 /// Luhn checksum over the digits of `s` (separators ignored).
 fn luhn_ok(s: &str) -> bool {
     let digits: Vec<u32> = s.chars().filter_map(|c| c.to_digit(10)).collect();
@@ -805,6 +868,59 @@ mod tests {
         ];
         let rects = r().sensitive_words(&lines);
         assert_eq!(cells(&rects), [(0, 1), (1, 1), (1, 2), (1, 3), (1, 4)]);
+    }
+
+    #[test]
+    fn vat_numbers_are_redacted() {
+        for vat in [
+            "DE811907980",
+            "DE 811 907 980",
+            "NL859234567B01",
+            "NL 8592.34.567.B01",
+            "ATU12345678",
+            "FRK7399859412",
+            "BE0123456789",
+            "ESX1234567X",
+            "IE1234567T",
+            "IT12345678901",
+            "PL1234567890",
+            "GB123456789",
+            "CHE-123.456.789",
+            "CHE-123.456.789 MWST",
+            "NO123456789MVA",
+        ] {
+            assert_eq!(
+                r().redact_text(&format!("VAT {vat}.")),
+                "VAT [REDACTED].",
+                "{vat}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_vat_number_stays() {
+        for text in [
+            "DESCRIPTION",
+            "DE12345",
+            "DE1234567890123",
+            "Order 811907980",
+            "IT 2024",
+            "PN-1234",
+            "Order No 123456789",
+            "ORDER NO 123456789",
+            "Bestellnummer de 811907980",
+        ] {
+            assert_eq!(r().redact_text(text), text);
+        }
+    }
+
+    #[test]
+    fn ocr_vat_number_is_masked() {
+        let lines = vec![
+            words(0, &["VAT", "number", "DE811907980"]),
+            words(1, &["DESCRIPTION", "NETHERLANDS"]),
+        ];
+        assert_eq!(cells(&r().sensitive_words(&lines)), [(0, 2)]);
     }
 
     #[test]
