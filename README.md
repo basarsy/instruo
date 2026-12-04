@@ -135,8 +135,8 @@ Edits save automatically to `edits.json` in the recording's folder; there
 is no Save button for steps. Typed text is saved one second after you stop
 typing, as one undo step, so a crash loses at most the last second.
 
-Black-outs found automatically (email addresses, card numbers, IBANs, text
-found by OCR) cannot be removed in the editor. To stop blacking out one of
+Black-outs found automatically (email addresses, card numbers, IBANs, VAT
+numbers, text found by OCR) cannot be removed in the editor. To stop blacking out one of
 your "always black out" terms, remove it in **Details**.
 
 **Details**
@@ -214,8 +214,9 @@ cannot be read stops the command; it is never replaced.
 Exports are redacted by default. The recorded session is never changed, so
 you can export again with different settings.
 
-- Email addresses, payment card numbers (Luhn-checked) and IBANs
-  (checksum-checked) are replaced with `[REDACTED]` wherever they appear in
+- Email addresses, payment card numbers (Luhn-checked), IBANs
+  (checksum-checked) and VAT numbers (the EU formats plus the UK, Norway and
+  Switzerland, with the country code in capitals) are replaced with `[REDACTED]` wherever they appear in
   the document: typed values, control labels, window titles and the title.
 - A field that one of these values was typed into is blacked out in every
   screenshot of that app, following the window if it moved.
