@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "instruo-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "instruo-capture"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "image",
@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "instruo-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "instruo-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jiff",
  "regex",
@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "instruo-export"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "docx-rs",
