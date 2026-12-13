@@ -286,7 +286,7 @@ Capture pipeline, per click:
    answer that first question with a pane covering the whole page. So on the
    first click into each page, a lookup that returns a pane or document
    covering most of the window under the click is repeated every 10 ms, for
-   up to 200 ms, until the clicked element appears. Later clicks are not
+   up to 600 ms, until the clicked element appears. Later clicks are not
    delayed, and that wait does not count towards a late read (below).
 3. **Typed text.** The field's starting value is read first thing when its
    click is handled, and the field is then handed to a **sampler thread**
