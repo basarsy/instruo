@@ -340,14 +340,14 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
     }
 
     /// Repeats a lookup that returned a stand-in for an unbuilt tree (see
-    /// `crate::lookup`) until a different element comes back, at most
-    /// [`lookup::RETRY_MAX`] times. Keeps the first answer when nothing
+    /// `crate::lookup`) until a different element comes back, for at most
+    /// [`lookup::RETRY_BUDGET`]. Keeps the first answer when nothing
     /// changes: a click on a page's empty background looks the same. Chromium
     /// was observed to go straight from the stand-in pane to the clicked
     /// element. Returns the element, the time spent waiting and the tries.
     ///
     /// The screenshot is taken after this, so on this one click it can show
-    /// up to ~200 ms more of the click's effect; reading the field's value
+    /// up to ~600 ms more of the click's effect; reading the field's value
     /// early matters more.
     fn settle_lookup(
         &self,
@@ -355,15 +355,17 @@ impl<F: FnMut(RecorderEvent<'_>)> Recorder<'_, F> {
         first: IUIAutomationElement,
     ) -> (IUIAutomationElement, Duration, u32) {
         let start = Instant::now();
-        for tries in 1..=lookup::RETRY_MAX {
+        let mut tries = 0;
+        while start.elapsed() < lookup::RETRY_BUDGET {
             std::thread::sleep(lookup::RETRY_INTERVAL);
+            tries += 1;
             if let Some(again) = self.uia.element_at(pt)
                 && !self.uia.same_element(&first, &again)
             {
                 return (again, start.elapsed(), tries);
             }
         }
-        (first, start.elapsed(), lookup::RETRY_MAX)
+        (first, start.elapsed(), tries)
     }
 
     fn on_click(

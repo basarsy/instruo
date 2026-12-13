@@ -13,11 +13,14 @@ use instruo_core::Rect;
 /// Pause between repeated lookups.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const RETRY_INTERVAL: Duration = Duration::from_millis(10);
-/// Repeats at most (200 ms). Trees were ready after 5-40 ms on a desktop and
-/// about 70 ms on a CI runner; slower managed laptops get headroom. The retry
-/// runs once per content window, so the bound costs nothing on other clicks.
+/// How long to keep repeating. A time budget, not a count: Windows sleeps in
+/// ~15 ms ticks, so 20 tries of 10 ms took 280 ms. Trees were ready after
+/// 5-40 ms on a desktop and usually about 70 ms on a CI runner, but one runner
+/// was still not ready after 280 ms; slower managed laptops get headroom too.
+/// The retry runs once per content window, so the bound costs nothing on
+/// other clicks.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const RETRY_MAX: u32 = 20;
+pub const RETRY_BUDGET: Duration = Duration::from_millis(600);
 
 /// Whether `element` (a pane or document when `container`) looks like the
 /// stand-in for a page whose tree is not built yet: it covers at least half
